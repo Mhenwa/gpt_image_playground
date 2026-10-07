@@ -21,6 +21,9 @@ export function createCustomProfileImportUrl(
     id: undefined,
     isDefault: undefined,
     apiKey: options.includeApiKey ? profile.apiKey : '',
+    imageApiKey: options.includeApiKey ? profile.imageApiKey : undefined,
+    textApiKey: options.includeApiKey ? profile.textApiKey : undefined,
+    providerDrafts: undefined,
   }
   if (!options.includeApiKey) {
     if (options.useNewApiAddress) importProfile.baseUrl = '{address}'

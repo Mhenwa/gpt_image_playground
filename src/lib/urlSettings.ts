@@ -12,13 +12,15 @@ import {
 } from './apiProfiles'
 import { isPresetConfigOnlyEnabled, isPresetConfigParamsLocked, isPresetProfile } from './presetConfig'
 
-const URL_SETTING_KEYS = ['settings', 'profileId', 'apiUrl', 'apiKey', 'codexCli', 'apiMode', 'model', 'imageGenerationModel', 'profileName', 'reasoningEffort', 'streamImages', 'streamPartialImages', 'transparentBackgroundMethod']
+const URL_SETTING_KEYS = ['settings', 'profileId', 'apiUrl', 'apiKey', 'imageApiKey', 'textApiKey', 'codexCli', 'apiMode', 'model', 'imageGenerationModel', 'profileName', 'reasoningEffort', 'streamImages', 'streamPartialImages', 'transparentBackgroundMethod']
 
 function getProfileDedupKey(profile: ApiProfile) {
   return JSON.stringify([
     profile.provider,
     profile.baseUrl.trim().toLowerCase(),
     profile.apiKey.trim(),
+    profile.imageApiKey?.trim() || '',
+    profile.textApiKey?.trim() || '',
     profile.model.trim(),
     profile.imageGenerationModel?.trim(),
     profile.apiMode,
@@ -167,6 +169,8 @@ function buildPresetConfigOnlySettingsFromUrlParams(currentSettings: Partial<App
       })) as Record<string, unknown> | undefined
       if (matched) {
         if (typeof matched.apiKey === 'string') patch.apiKey = matched.apiKey
+        if (typeof matched.imageApiKey === 'string') patch.imageApiKey = matched.imageApiKey.trim()
+        if (typeof matched.textApiKey === 'string') patch.textApiKey = matched.textApiKey.trim()
         if (!apiKeyOnly) {
           if (typeof matched.name === 'string' && matched.name.trim()) patch.name = matched.name.trim()
           if (typeof matched.baseUrl === 'string') patch.baseUrl = matched.baseUrl
@@ -193,11 +197,15 @@ function buildPresetConfigOnlySettingsFromUrlParams(currentSettings: Partial<App
   // 查询参数覆盖（优先级高于 settings JSON）
   const apiUrlParam = searchParams.get('apiUrl')
   const apiKeyParam = searchParams.get('apiKey')
+  const imageApiKeyParam = searchParams.get('imageApiKey')
+  const textApiKeyParam = searchParams.get('textApiKey')
   const modelParam = searchParams.get('model')
   const imageGenerationModelParam = searchParams.get('imageGenerationModel')
   const profileNameParam = searchParams.get('profileName')
   const transparentBackgroundMethodParam = searchParams.get('transparentBackgroundMethod')
   if (apiKeyParam !== null) patch.apiKey = apiKeyParam.trim()
+  if (imageApiKeyParam !== null) patch.imageApiKey = imageApiKeyParam.trim()
+  if (textApiKeyParam !== null) patch.textApiKey = textApiKeyParam.trim()
   if (!apiKeyOnly) {
     if (profileNameParam?.trim()) patch.name = profileNameParam.trim()
     if (apiUrlParam !== null) patch.baseUrl = normalizeBaseUrl(apiUrlParam.trim())
@@ -246,6 +254,8 @@ function buildRegularSettingsFromUrlParams(currentSettings: Partial<AppSettings>
   const profileIdParam = searchParams.get('profileId')
   const apiUrlParam = searchParams.get('apiUrl')
   const apiKeyParam = searchParams.get('apiKey')
+  const imageApiKeyParam = searchParams.get('imageApiKey')
+  const textApiKeyParam = searchParams.get('textApiKey')
   const codexCliParam = searchParams.get('codexCli')
   const apiModeParam = searchParams.get('apiMode')
   const modelParam = searchParams.get('model')
@@ -261,7 +271,7 @@ function buildRegularSettingsFromUrlParams(currentSettings: Partial<AppSettings>
     : undefined
   const apiMode: ApiMode | undefined = apiModeParam === 'images' || apiModeParam === 'responses' ? apiModeParam : undefined
 
-  const hasLegacyOpenAIParams = apiUrlParam !== null || apiKeyParam !== null || codexCliParam !== null || apiMode !== undefined || modelParam !== null || imageGenerationModelParam !== null || profileNameParam !== null || reasoningEffortParam !== null || streamImagesParam !== null || streamPartialImagesParam !== null
+  const hasLegacyOpenAIParams = apiUrlParam !== null || apiKeyParam !== null || imageApiKeyParam !== null || textApiKeyParam !== null || codexCliParam !== null || apiMode !== undefined || modelParam !== null || imageGenerationModelParam !== null || profileNameParam !== null || reasoningEffortParam !== null || streamImagesParam !== null || streamPartialImagesParam !== null
   const settings = importedSettings == null
     ? normalizeSettings(currentSettings)
     : activateFirstImportedProfile(mergeImportedSettings(currentSettings, importedSettings), importedSettings)
@@ -299,6 +309,8 @@ function buildRegularSettingsFromUrlParams(currentSettings: Partial<AppSettings>
       const patch: Partial<typeof existingById> = {}
       if (apiUrlParam !== null) patch.baseUrl = normalizeBaseUrl(apiUrlParam.trim())
       if (apiKeyParam !== null) patch.apiKey = apiKeyParam.trim()
+      if (imageApiKeyParam !== null) patch.imageApiKey = imageApiKeyParam.trim()
+      if (textApiKeyParam !== null) patch.textApiKey = textApiKeyParam.trim()
       if (apiMode !== undefined) patch.apiMode = apiMode
       if (modelParam?.trim()) patch.model = modelParam.trim()
       if (imageGenerationModelParam !== null) patch.imageGenerationModel = imageGenerationModelParam.trim()
@@ -325,6 +337,8 @@ function buildRegularSettingsFromUrlParams(currentSettings: Partial<AppSettings>
     })
     if (apiUrlParam !== null) profile.baseUrl = normalizeBaseUrl(apiUrlParam.trim())
     if (apiKeyParam !== null) profile.apiKey = apiKeyParam.trim()
+    if (imageApiKeyParam !== null) profile.imageApiKey = imageApiKeyParam.trim()
+    if (textApiKeyParam !== null) profile.textApiKey = textApiKeyParam.trim()
     if (imageGenerationModelParam !== null) profile.imageGenerationModel = imageGenerationModelParam.trim()
     if (reasoningEffortParam !== null) profile.reasoningEffort = normalizeReasoningEffort(reasoningEffortParam)
     if (profileName) profile.name = profileName

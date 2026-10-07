@@ -32,6 +32,37 @@ async function importPresetConfigOnlyUrlSettings(options: { locked?: boolean, mu
 }
 
 describe('URL settings params', () => {
+  it('imports, updates and clears separate purpose keys without replacing the common key', () => {
+    const profile = createDefaultOpenAIProfile({ id: 'split', apiKey: 'common', imageApiKey: 'old-image', textApiKey: 'old-text' })
+    const current = normalizeSettings({ profiles: [profile], activeProfileId: profile.id })
+    const params = new URLSearchParams('profileId=split&imageApiKey=%20new-image%20&textApiKey=new-text&keep=1')
+    const next = normalizeSettings(buildSettingsFromUrlParams(current, params))
+
+    expect(next.profiles[0]).toMatchObject({ apiKey: 'common', imageApiKey: 'new-image', textApiKey: 'new-text' })
+    const cleared = normalizeSettings(buildSettingsFromUrlParams(next, new URLSearchParams('profileId=split&imageApiKey=&textApiKey=')))
+    expect(cleared.profiles[0].imageApiKey || '').toBe('')
+    expect(cleared.profiles[0].textApiKey || '').toBe('')
+    expect(hasUrlSettingParams(params)).toBe(true)
+    clearUrlSettingParams(params)
+    expect(params.toString()).toBe('keep=1')
+    expect(hasUrlSettingParams(params)).toBe(false)
+  })
+
+  it('keeps imported profiles with different purpose credentials separate', () => {
+    const first = normalizeSettings(buildSettingsFromUrlParams(DEFAULT_SETTINGS, new URLSearchParams('apiKey=common&imageApiKey=first-image&textApiKey=text')))
+    const next = normalizeSettings(buildSettingsFromUrlParams(first, new URLSearchParams('apiKey=common&imageApiKey=second-image&textApiKey=text')))
+    expect(next.profiles).toHaveLength(first.profiles.length + 1)
+    expect(next.profiles.find((profile) => profile.id === next.activeProfileId)?.imageApiKey).toBe('second-image')
+  })
+
+  it('allows purpose keys through locked preset URL import without unlocking model settings', async () => {
+    const { buildSettingsFromUrlParams } = await importPresetConfigOnlyUrlSettings({ locked: true })
+    const current = normalizeSettings(DEFAULT_SETTINGS)
+    const params = new URLSearchParams('imageApiKey=query-image&model=forbidden-change')
+    params.set('settings', JSON.stringify({ profiles: [{ imageApiKey: 'json-image', textApiKey: 'json-text' }] }))
+    const next = normalizeSettings(buildSettingsFromUrlParams(current, params))
+    expect(next.profiles[0]).toMatchObject({ imageApiKey: 'query-image', textApiKey: 'json-text', model: current.profiles[0].model })
+  })
   it('preserves an existing model when apiMode changes', () => {
     const current = normalizeSettings({ profiles: [createDefaultOpenAIProfile({ id: 'saved', model: 'vendor/model', imageGenerationModel: '' })] })
     const switched = normalizeSettings(buildSettingsFromUrlParams(current, new URLSearchParams('profileId=saved&apiMode=responses')))

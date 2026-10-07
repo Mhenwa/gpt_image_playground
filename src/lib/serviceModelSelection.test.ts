@@ -55,4 +55,17 @@ describe('purpose-specific model picker updates', () => {
     const legacy = createDefaultOpenAIProfile({ apiMode: 'responses', model: 'legacy-chat', imageGenerationModel: 'old-image' })
     expect(updateServiceModel(legacy, 'gallery', 'new-image')).toMatchObject({ model: 'legacy-chat', imageGenerationModel: 'new-image' })
   })
+
+  it.each(['text', 'image'] as const)('freezes the resolved %s credential without reapplying the other purpose key', (purpose) => {
+    const settings = settingsFor({ ...service, apiKey: '', imageApiKey: 'image-key', textApiKey: 'text-key' })
+    const profile = purpose === 'text' ? getAgentTextApiProfile(settings)! : getAgentImageApiProfile(settings)!
+    const frozen = createRequestSettingsForProfile(settings, profile)
+
+    expect(frozen.apiKey).toBe(`${purpose}-key`)
+    expect(getGalleryApiProfile(frozen).apiKey).toBe(`${purpose}-key`)
+    if (purpose === 'text') expect(getAgentTextApiProfile(frozen)?.apiKey).toBe('text-key')
+    expect(frozen.profiles[0].imageApiKey).toBeUndefined()
+    expect(frozen.profiles[0].textApiKey).toBeUndefined()
+    expect(settings.profiles[0]).toMatchObject({ apiKey: '', imageApiKey: 'image-key', textApiKey: 'text-key' })
+  })
 })

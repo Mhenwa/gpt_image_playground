@@ -15,6 +15,9 @@ import {
   findEquivalentApiProfile,
   getApiProviderLabel,
   getActiveApiProfile,
+  getAgentTextApiProfile,
+  getAgentImageApiProfile,
+  getApiProfileKey,
   getGalleryApiProfile,
   getCustomProviderDefinition,
   importCustomProviderSettingsFromJson,
@@ -56,7 +59,7 @@ import { DEFAULT_DROPDOWN_MAX_HEIGHT, getDropdownMaxHeight } from '../lib/dropdo
 import Select from './Select'
 import { Checkbox } from './Checkbox'
 import ViewportTooltip from './ViewportTooltip'
-import { ChevronDownIcon, CloseIcon, CopyIcon, PlusIcon, TrashIcon, GithubIcon, ExportIcon, ImportIcon, DragHandleIcon, LinkIcon } from './icons'
+import { ChevronDownIcon, ChevronRightIcon, CloseIcon, CopyIcon, PlusIcon, TrashIcon, GithubIcon, ExportIcon, ImportIcon, DragHandleIcon, LinkIcon } from './icons'
 import { TooltipButton } from './TooltipButton'
 import GeneralSettingsTab from './settings/GeneralSettingsTab'
 import AgentSettingsTab from './settings/AgentSettingsTab'
@@ -80,6 +83,11 @@ const DEFAULT_COPY_IMPORT_URL_OPTIONS = {
 }
 
 type ProfileImportUrlOptions = CopyImportUrlOptions & { includeApiKey: boolean }
+
+type SettingsModalProps = {
+  onboarding?: boolean
+  onOnboardingClose?: () => void
+}
 
 function readCopyImportUrlOptions(): CopyImportUrlOptions {
   if (typeof window === 'undefined') return DEFAULT_COPY_IMPORT_URL_OPTIONS
@@ -122,6 +130,8 @@ function isPristineNewOpenAIProfile(profile: ApiProfile) {
     profile.provider === 'openai' &&
     profile.baseUrl === DEFAULT_SETTINGS.baseUrl &&
     profile.apiKey === '' &&
+    !profile.imageApiKey &&
+    !profile.textApiKey &&
     profile.model === DEFAULT_IMAGES_MODEL &&
     profile.imageGenerationModel === DEFAULT_IMAGES_MODEL &&
     profile.timeout === DEFAULT_SETTINGS.timeout &&
@@ -157,7 +167,7 @@ function isProfileApiProxyEligible(settings: AppSettings, profile: ApiProfile) {
   return !isAsyncCustomProvider(customProvider)
 }
 
-export default function SettingsModal() {
+export default function SettingsModal({ onboarding = false, onOnboardingClose }: SettingsModalProps) {
   const showSettings = useStore((s) => s.showSettings)
   const settingsTabRequest = useStore((s) => s.settingsTabRequest)
   const setShowSettings = useStore((s) => s.setShowSettings)
@@ -186,6 +196,9 @@ export default function SettingsModal() {
   const [timeoutInput, setTimeoutInput] = useState(String(getActiveApiProfile(settings).timeout))
   const [agentMaxToolRoundsInput, setAgentMaxToolRoundsInput] = useState(String(settings.agentMaxToolRounds))
   const [showApiKey, setShowApiKey] = useState(false)
+  const [showKeyAdvanced, setShowKeyAdvanced] = useState(false)
+  const [visiblePurposeKeys, setVisiblePurposeKeys] = useState<string[]>([])
+  const [showOnboardingAdvanced, setShowOnboardingAdvanced] = useState(false)
   const [showProfileMenu, setShowProfileMenu] = useState(false)
   const [profileMenuMaxHeight, setProfileMenuMaxHeight] = useState(DEFAULT_DROPDOWN_MAX_HEIGHT)
   const [showCustomProviderImport, setShowCustomProviderImport] = useState(false)
@@ -296,7 +309,7 @@ export default function SettingsModal() {
 
   const agentProfiles = (presetConfigOnly ? visibleProfiles : draft.profiles)
     .filter((profile) => {
-      if (!profile.apiKey.trim()) return false
+      if (!getApiProfileKey(profile, 'image') && !getApiProfileKey(profile, 'text')) return false
       if (profile.baseUrl.trim() || profile.provider === 'fal') return true
       return apiProxyAvailable && isProfileApiProxyEligible(draft, profile) && (apiProxyLocked || profile.apiProxy)
     })
@@ -319,9 +332,25 @@ export default function SettingsModal() {
     selectedAgentTextProfile && selectedAgentTextProfile.id !== activeProfile.id
     || selectedAgentImageProfile && selectedAgentImageProfile.id !== activeProfile.id,
   )
-  const modelCatalog = useModelCatalog(activeProfile, showSettings && activeTab === 'api' && apiSection !== 'global')
+  const galleryProfile = getGalleryApiProfile(draft)
+  const textProfile = getAgentTextApiProfile(draft)
+  const imageProfile = getAgentImageApiProfile(draft)
+  const galleryCatalog = useModelCatalog(galleryProfile, showSettings && activeTab === 'api' && apiSection === 'gallery')
+  const textCatalog = useModelCatalog(textProfile ?? activeProfile, showSettings && activeTab === 'api' && apiSection === 'agent' && Boolean(textProfile))
+  const imageCatalog = useModelCatalog(imageProfile ?? activeProfile, showSettings && activeTab === 'api' && apiSection === 'agent' && Boolean(imageProfile))
+  const appMode = useStore((s) => s.appMode)
+  const onboardingKeysReady = appMode === 'agent'
+    ? Boolean(textProfile?.apiKey.trim() && imageProfile?.apiKey.trim())
+    : Boolean(galleryProfile.apiKey.trim())
+  const hasSeparateKeys = activeProfile.provider === 'openai' && Boolean(activeProfile.imageApiKey?.trim() && activeProfile.textApiKey?.trim())
 
   const wasSettingsOpenRef = useRef(false)
+
+  useEffect(() => {
+    setShowKeyAdvanced(false)
+    setVisiblePurposeKeys([])
+    setShowApiKey(false)
+  }, [activeProfile.id, showSettings])
 
   useEffect(() => {
     if (!showSettings) {
@@ -345,6 +374,8 @@ export default function SettingsModal() {
       })),
     })
     setDraft(nextDraft)
+    setShowOnboardingAdvanced(false)
+    setShowApiKey(false)
     setTimeoutInput(String(getActiveApiProfile(nextDraft).timeout))
     setAgentMaxToolRoundsInput(String(nextDraft.agentMaxToolRounds))
   }, [apiProxyAvailable, apiProxyLocked, showSettings, settings, reusedTaskApiProfileId])
@@ -354,6 +385,11 @@ export default function SettingsModal() {
   }, [activeProfile.id, activeProfile.timeout])
 
   useEffect(() => {
+    if (showSettings && onboarding) {
+      setActiveTab('api')
+      setApiSection('global')
+      return
+    }
     if (!showSettings || !settingsTabRequest) return
     if (settingsTabRequest === 'agent') {
       setActiveTab('api')
@@ -361,7 +397,7 @@ export default function SettingsModal() {
     } else {
       setActiveTab(settingsTabRequest)
     }
-  }, [settingsTabRequest, showSettings])
+  }, [onboarding, settingsTabRequest, showSettings])
 
   const updateProfileMenuMaxHeight = useCallback(() => {
     if (!profileMenuTriggerRef.current) return
@@ -479,7 +515,8 @@ export default function SettingsModal() {
 
   const createProfileImportUrl = (profile: ApiProfile, options: ProfileImportUrlOptions) => {
     // Quick links import the gallery view; full service/Agent settings belong in a data backup.
-    profile = getGalleryApiProfile({ profiles: [profile], customProviders: draft.customProviders, activeProfileId: profile.id })
+    const gallery = getGalleryApiProfile({ profiles: [profile], customProviders: draft.customProviders, activeProfileId: profile.id })
+    profile = { ...gallery, apiKey: profile.apiKey, imageApiKey: profile.imageApiKey, textApiKey: profile.textApiKey }
     const url = new URL(window.location.href)
     url.search = ''
     url.hash = ''
@@ -492,6 +529,8 @@ export default function SettingsModal() {
       } else if (!options.includeApiKey && options.useNewApiKey) {
         url.searchParams.set('apiKey', '{key}')
       }
+      if (options.includeApiKey && profile.imageApiKey) url.searchParams.set('imageApiKey', profile.imageApiKey)
+      if (options.includeApiKey && profile.textApiKey) url.searchParams.set('textApiKey', profile.textApiKey)
       url.searchParams.set('apiMode', profile.apiMode)
       const model = profile.model.trim() || getDefaultModelForMode(profile.apiMode)
       url.searchParams.set('model', !options.includeApiKey && options.useNewApiModel ? '{model}' : model)
@@ -543,14 +582,14 @@ export default function SettingsModal() {
     })
 
   const updateActiveProfile = (patch: Partial<ApiProfile>, commit = false) => {
-    if (activeProfileLocked && (Object.keys(patch).length !== 1 || patch.apiKey === undefined)) return
+    if (activeProfileLocked && Object.keys(patch).some((key) => !['apiKey', 'imageApiKey', 'textApiKey'].includes(key))) return
     const nextDraft = getDraftWithActiveProfilePatch(patch)
     setDraft(nextDraft)
     if (commit) commitSettings(nextDraft)
   }
 
   const commitActiveProfilePatch = (patch: Partial<ApiProfile>) => {
-    if (activeProfileLocked && (Object.keys(patch).length !== 1 || patch.apiKey === undefined)) return
+    if (activeProfileLocked && Object.keys(patch).some((key) => !['apiKey', 'imageApiKey', 'textApiKey'].includes(key))) return
     const nextDraft = getDraftWithActiveProfilePatch(patch)
     commitSettings(nextDraft)
   }
@@ -621,6 +660,7 @@ export default function SettingsModal() {
     setAgentMaxToolRoundsInput(String(normalizedAgentMaxToolRounds))
     commitSettings(nextDraft)
     setShowSettings(false)
+    onOnboardingClose?.()
   }
 
   const commitTimeout = useCallback(() => {
@@ -1150,6 +1190,46 @@ export default function SettingsModal() {
     }
   }
 
+  const purposeKeyFields = activeProfile.provider === 'openai' ? (
+    <div id="api-key-advanced" className="space-y-4">
+      <p className="text-xs leading-relaxed text-gray-500 dark:text-gray-400">留空时使用上面的 API Key。生图 Key 用于画廊和 Agent 生图，对话 Key 用于 Agent 对话。</p>
+      {(['imageApiKey', 'textApiKey'] as const).map((field) => {
+        const label = field === 'imageApiKey' ? '生图 API Key' : '对话 API Key'
+        const visible = visiblePurposeKeys.includes(field)
+        return (
+          <div key={field}>
+            <span className="mb-1.5 block text-sm text-gray-600 dark:text-gray-300">{label}</span>
+            <div className="relative">
+              <input
+                value={activeProfile[field] ?? ''}
+                aria-label={label}
+                onChange={(e) => updateActiveProfile({ [field]: e.target.value })}
+                onBlur={(e) => commitActiveProfilePatch({ [field]: e.target.value })}
+                type={visible ? 'text' : 'password'}
+                placeholder="留空使用共用 API Key"
+                className="w-full rounded-xl border border-gray-200/70 bg-white/60 px-3 py-2.5 pr-10 text-sm text-gray-700 outline-none transition focus:border-blue-300 dark:border-white/[0.08] dark:bg-white/[0.03] dark:text-gray-200 dark:focus:border-blue-500/50"
+              />
+              <button
+                type="button"
+                onClick={() => setVisiblePurposeKeys((keys) => visible ? keys.filter((key) => key !== field) : [...keys, field])}
+                className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-gray-400 transition-colors hover:text-gray-600"
+                tabIndex={-1}
+                aria-label={`${visible ? '隐藏' : '显示'}${label}`}
+              >
+                <svg className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" viewBox="0 0 24 24">
+                  <path d="M2 12C4 7 7 5 12 5S20 7 22 12C20 17 17 19 12 19S4 17 2 12Z" />
+                  <circle cx="12" cy="12" r="3" />
+                  {!visible && <path d="M1 1l22 22" />}
+                </svg>
+              </button>
+            </div>
+          </div>
+        )
+      })}
+      {agentMode === 'native' && <p className="text-xs leading-relaxed text-gray-500 dark:text-gray-400">原生 Responses 模式由对话 API Key 授权整个 Agent 请求；需要分开使用时请选择混合模式。</p>}
+    </div>
+  ) : null
+
   return (
         <div
           data-no-drag-select
@@ -1164,16 +1244,19 @@ export default function SettingsModal() {
       />
       <div
         ref={settingsScrollBoundaryRef}
-        className="relative z-10 w-full max-w-3xl rounded-3xl border border-white/50 bg-white/95 shadow-2xl ring-1 ring-black/5 animate-modal-in dark:border-white/[0.08] dark:bg-gray-900/95 dark:ring-white/10 flex h-[85vh] sm:h-[600px] flex-col overflow-hidden"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="settings-modal-title"
+        className={`relative z-10 w-full rounded-3xl border border-white/50 bg-white/95 shadow-2xl ring-1 ring-black/5 animate-modal-in dark:border-white/[0.08] dark:bg-gray-900/95 dark:ring-white/10 flex flex-col overflow-hidden ${onboarding ? 'max-w-lg max-h-[85dvh]' : 'max-w-3xl h-[85vh] sm:h-[600px]'}`}
       >
         {/* Header */}
         <div className="flex items-center justify-between shrink-0 p-5 border-b border-gray-100 dark:border-white/[0.08]">
-          <h3 className="text-lg font-bold text-gray-800 dark:text-gray-100 flex items-center gap-2">
+          <h3 id="settings-modal-title" className="text-lg font-bold text-gray-800 dark:text-gray-100 flex items-center gap-2">
             <svg className="w-5 h-5 text-blue-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
             </svg>
-            设置
+            {onboarding ? '设置 API Key' : '设置'}
           </h3>
           <div className="flex items-center gap-3">
             <span className="text-sm text-gray-400 dark:text-gray-500 font-mono select-none">v{__APP_VERSION__}</span>
@@ -1189,7 +1272,7 @@ export default function SettingsModal() {
 
         <div className="flex flex-1 min-h-0 flex-col sm:flex-row">
           {/* Sidebar */}
-          <div className="w-full sm:w-48 shrink-0 flex flex-col border-b sm:border-b-0 sm:border-r border-gray-100 dark:border-white/[0.08] bg-gray-50/50 dark:bg-white/[0.02]">
+          {!onboarding && <div className="w-full sm:w-48 shrink-0 flex flex-col border-b sm:border-b-0 sm:border-r border-gray-100 dark:border-white/[0.08] bg-gray-50/50 dark:bg-white/[0.02]">
             <nav className="flex-1 overflow-x-auto sm:overflow-y-auto custom-scrollbar p-3 space-x-1 sm:space-x-0 sm:space-y-1 flex sm:flex-col">
               <button
                 onClick={() => setActiveTab('api')}
@@ -1228,7 +1311,7 @@ export default function SettingsModal() {
                 关于
               </button>
             </nav>
-          </div>
+          </div>}
 
           {/* Content */}
           <div className="flex-1 flex flex-col min-w-0 min-h-0 bg-transparent relative overflow-hidden">
@@ -1246,7 +1329,7 @@ export default function SettingsModal() {
             
             {activeTab === 'api' && (
               <div className="space-y-4">
-                <div>
+                {!onboarding && <div>
                   <div className="mb-1.5 flex items-center gap-1.5">
                     <span className="block text-sm text-gray-600 dark:text-gray-300">当前配置</span>
                     <span className="relative inline-flex">
@@ -1443,9 +1526,9 @@ export default function SettingsModal() {
                       <MarkdownRenderer content={activePresetDescription} className="min-w-0 flex-1" />
                     </div>
                   )}
-                </div>
+                </div>}
 
-              <div role="tablist" aria-label="API 配置分类" className="grid grid-cols-3 gap-1 rounded-xl bg-gray-100/80 p-1 dark:bg-white/[0.04]">
+              {!onboarding && <div role="tablist" aria-label="API 配置分类" className="grid grid-cols-3 gap-1 rounded-xl bg-gray-100/80 p-1 dark:bg-white/[0.04]">
                 {([
                   ['global', '全局配置'],
                   ['gallery', '画廊配置'],
@@ -1461,11 +1544,34 @@ export default function SettingsModal() {
                     className={`rounded-lg px-2 py-2 text-sm transition-colors ${apiSection === section ? 'bg-white text-blue-600 shadow-sm dark:bg-white/[0.08] dark:text-blue-400' : 'text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200'}`}
                   >{label}</button>
                 ))}
-              </div>
+              </div>}
 
               {apiSection === 'global' && (
-              <div id="api-settings-global" role="tabpanel" aria-label="全局配置" className="space-y-4">
-              <p className="text-xs leading-relaxed text-gray-500 dark:text-gray-400">连接信息只配置一次，画廊和 Agent 共用当前服务的 API 地址、密钥与代理；各自的模型和调用方式在对应子页签中设置。</p>
+              <div id="api-settings-global" role="tabpanel" aria-label="全局配置" className="flex flex-col gap-4">
+              {onboarding && (
+                <p className="text-sm leading-6 text-gray-600 dark:text-gray-300">
+                  欢迎使用！填写 API Key 后即可开始生图。使用其他 API 服务时，可在高级选项中修改地址和服务商。{' '}
+                  <a href="https://docs.mhenwa.cc/image-playground-intro/" target="_blank" rel="noopener noreferrer" className="text-blue-600 underline underline-offset-2 hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300">详细配置查看手册</a>。
+                </p>
+              )}
+              <div id="api-connection-advanced" className={`space-y-4 ${onboarding ? 'order-3' : ''}`} hidden={onboarding && !showOnboardingAdvanced}>
+              {onboarding && showOnboardingAdvanced && visibleProfiles.length > 1 && (
+                <label className="block">
+                  <span className="mb-1.5 block text-sm text-gray-600 dark:text-gray-300">API 服务</span>
+                  <select
+                    aria-label="API 服务"
+                    value={activeProfile.id}
+                    onChange={(e) => switchProfile(e.target.value)}
+                    className="w-full rounded-xl border border-gray-200/70 bg-white/60 px-3 py-2.5 text-sm text-gray-700 outline-none transition focus:border-blue-300 dark:border-white/[0.08] dark:bg-gray-900 dark:text-gray-200 dark:focus:border-blue-500/50"
+                  >
+                    {visibleProfiles.map((profile) => <option key={profile.id} value={profile.id}>{profile.name}</option>)}
+                  </select>
+                </label>
+              )}
+              {onboarding && showOnboardingAdvanced && activePresetDescription && <p className="text-xs leading-relaxed text-gray-500 dark:text-gray-400">{activePresetDescription}</p>}
+              {onboarding && showOnboardingAdvanced && purposeKeyFields}
+              {(!onboarding || showOnboardingAdvanced) && <p className="text-xs leading-relaxed text-gray-500 dark:text-gray-400">连接信息只配置一次，画廊和 Agent 共用当前服务的 API 地址与代理；密钥可按用途分开，各自的模型和调用方式在对应子页签中设置。</p>}
+              {(!onboarding || showOnboardingAdvanced) && <>
               {/* 1. 配置名称 */}
               <label className="block">
                 <span className="mb-1.5 block text-sm text-gray-600 dark:text-gray-300">配置名称</span>
@@ -1544,29 +1650,34 @@ export default function SettingsModal() {
                   </div>
                 </div>
               )}
+              </>}
+              </div>
 
               {/* 5. API Key */}
               <div className="block">
                 <span className="mb-1.5 block text-sm text-gray-600 dark:text-gray-300">API Key</span>
                 <div className="relative">
                   <input
-                    value={activeProfile.apiKey}
+                    value={hasSeparateKeys ? '已在高级选项中单独设置生图与对话API' : activeProfile.apiKey}
                     aria-label="API Key"
                     onChange={(e) => updateActiveProfile({ apiKey: e.target.value })}
-                    onBlur={(e) => commitActiveProfilePatch({ apiKey: e.target.value })}
-                    type={showApiKey ? 'text' : 'password'}
+                    onBlur={() => commitActiveProfilePatch({ apiKey: activeProfile.apiKey })}
+                    type={hasSeparateKeys || showApiKey ? 'text' : 'password'}
+                    disabled={hasSeparateKeys}
                     placeholder={activeProfile.provider === 'fal' ? 'FAL_KEY' : 'sk-...'}
-                    className="w-full rounded-xl border border-gray-200/70 bg-white/60 px-3 py-2.5 pr-10 text-sm text-gray-700 outline-none transition focus:border-blue-300 dark:border-white/[0.08] dark:bg-white/[0.03] dark:text-gray-200 dark:focus:border-blue-500/50"
+                    autoFocus={onboarding}
+                    className={`w-full rounded-xl border border-gray-200/70 bg-white/60 px-3 py-2.5 text-sm text-gray-700 outline-none transition focus:border-blue-300 disabled:cursor-not-allowed disabled:bg-gray-100/70 disabled:text-gray-500 dark:border-white/[0.08] dark:bg-white/[0.03] dark:text-gray-200 dark:focus:border-blue-500/50 dark:disabled:bg-white/[0.02] dark:disabled:text-gray-500 ${hasSeparateKeys ? '' : 'pr-10'}`}
                   />
-                  <button
+                  {!hasSeparateKeys && <button
                     type="button"
                     onClick={() => setShowApiKey((v) => !v)}
                     className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-gray-400 hover:text-gray-600 transition-colors"
                     tabIndex={-1}
+                    aria-label={showApiKey ? '隐藏 API Key' : '显示 API Key'}
                   >
                     {showApiKey ? (
                       <svg className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" viewBox="0 0 24 24">
-                        <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+                        <path d="M2 12C4 7 7 5 12 5S20 7 22 12C20 17 17 19 12 19S4 17 2 12Z" />
                         <circle cx="12" cy="12" r="3" />
                       </svg>
                     ) : (
@@ -1577,12 +1688,41 @@ export default function SettingsModal() {
                         <line x1="1" y1="1" x2="23" y2="23" />
                       </svg>
                     )}
-                  </button>
+                  </button>}
                 </div>
                 <div data-selectable-text className="mt-1.5 text-xs text-gray-500 dark:text-gray-500">
-                  支持通过查询参数覆盖：<code className="bg-gray-100 dark:bg-white/[0.06] px-1 py-0.5 rounded">?apiKey=</code>
+                  {onboarding ? '配置保存在当前浏览器中，可随时在设置里修改。' : <>支持通过查询参数覆盖：<code className="bg-gray-100 dark:bg-white/[0.06] px-1 py-0.5 rounded">?apiKey=</code></>}
                 </div>
+                {!onboarding && activeProfile.provider === 'openai' && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setShowKeyAdvanced((value) => !value)}
+                      className="mt-2 inline-flex items-center gap-2 py-2 text-sm font-normal text-gray-600 transition-colors hover:text-blue-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400/50 dark:text-gray-300 dark:hover:text-blue-400"
+                      aria-label="API Key 高级选项"
+                      aria-expanded={showKeyAdvanced}
+                      aria-controls="api-key-advanced"
+                    >
+                      <ChevronRightIcon aria-hidden="true" className={`h-4 w-4 shrink-0 transition-transform ${showKeyAdvanced ? 'rotate-90' : ''}`} />
+                      <span>高级选项</span>
+                    </button>
+                    {showKeyAdvanced && <div className="mt-2">{purposeKeyFields}</div>}
+                  </>
+                )}
               </div>
+
+              {onboarding && (
+                <button
+                  type="button"
+                  onClick={() => setShowOnboardingAdvanced((value) => !value)}
+                  className="inline-flex self-start items-center gap-2 py-2.5 text-sm font-normal text-gray-600 transition-colors hover:text-blue-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400/50 dark:text-gray-300 dark:hover:text-blue-400"
+                  aria-expanded={showOnboardingAdvanced}
+                  aria-controls="api-connection-advanced"
+                >
+                  <ChevronRightIcon aria-hidden="true" className={`h-4 w-4 shrink-0 transition-transform ${showOnboardingAdvanced ? 'rotate-90' : ''}`} />
+                  <span>高级选项</span>
+                </button>
+              )}
 
               </div>
               )}
@@ -1619,7 +1759,7 @@ export default function SettingsModal() {
                 <ModelPicker
                   value={galleryModel}
                   onChange={(model) => updateGallerySettings({ model })}
-                  catalog={modelCatalog}
+                  catalog={galleryCatalog}
                   disabled={activeProfileLocked}
                   label="画廊生图模型"
                   ariaLabel="选择画廊生图模型"
@@ -1664,17 +1804,17 @@ export default function SettingsModal() {
                       <Select
                         value={agentMode}
                         onChange={(value) => updateAgentSettings({ mode: value as AgentApiConfigMode })}
-                        options={[{ label: '混合（推荐）', value: 'hybrid' }, { label: '原生 Responses', value: 'native' }, { label: '关闭', value: 'off' }]}
+                        options={[{ label: '混合（推荐）', value: 'hybrid' }, ...(activeProfile.agentToolFormat === 'json' ? [] : [{ label: '原生 Responses', value: 'native' }]), { label: '关闭', value: 'off' }]}
                         disabled={activeProfileLocked}
                         className="w-full rounded-xl border border-gray-200/70 bg-white/70 px-3 py-1.5 text-xs text-gray-700 outline-none dark:border-white/[0.08] dark:bg-white/[0.03] dark:text-gray-200"
                       />
                     </div>
                   </div>
                   <div className="mb-3 text-sm">
-                    <ModelPicker value={agentTextModel} onChange={(textModel) => updateAgentSettings({ textModel })} catalog={modelCatalog} disabled={activeProfileLocked || agentMode === 'off'} label="对话模型（Responses API）" ariaLabel="选择 Agent 对话模型" />
+                    <ModelPicker value={agentTextModel} onChange={(textModel) => updateAgentSettings({ textModel })} catalog={textCatalog} disabled={activeProfileLocked || agentMode === 'off'} label="对话模型（Responses API）" ariaLabel="选择 Agent 对话模型" />
                   </div>
                   <div className="text-sm">
-                    <ModelPicker value={agentImageModel} onChange={(imageModel) => updateAgentSettings({ imageModel })} catalog={modelCatalog} disabled={activeProfileLocked || agentMode === 'off'} label="Agent 生图模型" ariaLabel="选择 Agent 生图模型" />
+                    <ModelPicker value={agentImageModel} onChange={(imageModel) => updateAgentSettings({ imageModel })} catalog={imageCatalog} disabled={activeProfileLocked || agentMode === 'off'} label="Agent 生图模型" ariaLabel="选择 Agent 生图模型" />
                   </div>
                   <div className="mt-2 text-xs leading-relaxed text-gray-500 dark:text-gray-400">
                     {agentMode === 'hybrid' ? '混合模式：普通聊天走 Responses API；模型判断需要图片时调用自定义生图工具，再单独请求 Images API。不向 Responses 提交原生 image_generation 工具，最终费用仍以服务商计费为准。'
@@ -1722,7 +1862,7 @@ export default function SettingsModal() {
               </div>
               )}
 
-              {apiSection === 'global' && (
+              {(!onboarding || showOnboardingAdvanced) && apiSection === 'global' && (
               <div className="space-y-4">
 
               {/* 8. 流式传输 + 中间步骤图像数 */}
@@ -1832,7 +1972,7 @@ export default function SettingsModal() {
               </div>
               )}
 
-              {apiSection === 'global' && (
+              {(!onboarding || showOnboardingAdvanced) && apiSection === 'global' && (
               <div className="space-y-4">
               {/* 11. Codex CLI 兼容模式 */}
               {activeProviderIsOpenAICompatible && (
@@ -2083,6 +2223,24 @@ export default function SettingsModal() {
               </div>
             )}
           </div>
+          {onboarding && (
+            <div className="flex shrink-0 items-center justify-end gap-3 border-t border-gray-100 p-4 dark:border-white/[0.08]">
+              <button type="button" onClick={handleClose} className="rounded-xl px-4 py-2.5 text-sm text-gray-500 transition hover:bg-gray-100 dark:text-gray-400 dark:hover:bg-white/[0.06]">稍后设置</button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (activeProviderUsesApiUrl && !activeProfile.baseUrl.trim() && !apiProxyEnabled) {
+                    setShowOnboardingAdvanced(true)
+                    showToast('请在高级选项中填写 API URL', 'error')
+                    return
+                  }
+                  handleClose()
+                }}
+                disabled={!onboardingKeysReady}
+                className="rounded-xl bg-blue-500 px-4 py-2.5 text-sm font-medium text-white transition hover:bg-blue-600 disabled:cursor-not-allowed disabled:opacity-50"
+              >保存并开始</button>
+            </div>
+          )}
         </div>
       </div>
       </div>

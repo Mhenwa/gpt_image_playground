@@ -22,8 +22,10 @@ import {
   normalizeBase64Image,
   pickActualParams,
   PROMPT_REWRITE_GUARD_PREFIX,
+  readJsonResponseWithImagePreviews,
 } from './imageApiShared'
 import { getImageGenerationModel } from './imageModels'
+import { createImageStreamPreviewer } from './imageStreamPreview'
 import { isEventStreamResponse, readJsonServerSentEvents } from './serverSentEvents'
 import { prependCodexCliSizePrompt } from './size'
 
@@ -225,7 +227,12 @@ function parseResponsesImageResults(payload: ResponsesApiResponse, fallbackMime:
   return results
 }
 
-async function parseImagesApiResponse(payload: ImageApiResponse, mime: string, signal?: AbortSignal): Promise<CallApiResult> {
+async function parseImagesApiResponse(
+  payload: ImageApiResponse,
+  mime: string,
+  signal?: AbortSignal,
+  onPartialImage?: CallApiOptions['onPartialImage'],
+): Promise<CallApiResult> {
   const data = payload.data
   if (!Array.isArray(data) || !data.length) {
     const err = new Error('接口没有返回图片数据，请查看原始响应内容确认服务商实际返回的数据结构。如果使用的是中转或兼容接口，建议创建并使用「自定义服务商」配置。')
@@ -237,7 +244,8 @@ async function parseImagesApiResponse(payload: ImageApiResponse, mime: string, s
   const rawImageUrls = data.map((item) => item.url).filter(isHttpUrl)
   const revisedPrompts: Array<string | undefined> = []
   try {
-    for (const item of data) {
+    for (let index = 0; index < data.length; index++) {
+      const item = data[index]
       const b64 = item.b64_json
       if (b64) {
         images.push(normalizeBase64Image(b64, mime))
@@ -246,7 +254,8 @@ async function parseImagesApiResponse(payload: ImageApiResponse, mime: string, s
       }
 
       if (isHttpUrl(item.url) || isDataUrl(item.url)) {
-        images.push(await fetchImageUrlAsDataUrl(item.url, mime, signal))
+        images.push(await fetchImageUrlAsDataUrl(item.url, mime, signal,
+          onPartialImage ? (partial) => onPartialImage({ ...partial, requestIndex: index }) : undefined))
         revisedPrompts.push(typeof item.revised_prompt === 'string' ? item.revised_prompt : undefined)
       }
     }
@@ -296,6 +305,11 @@ async function parseImagesApiStreamResponse(
 ): Promise<CallApiResult> {
   const completedItems: ImageResponseItem[] = []
   let resultPayload: ImageApiResponse | null = null
+  let pending = Promise.resolve()
+  let hasPartialData = false
+  const previewer = onPartialImage ? createImageStreamPreviewer(mime, (partial) => {
+    pending = pending.then(() => onPartialImage(partial))
+  }) : null
 
   await readJsonServerSentEvents(response, (event) => {
     const type = getStringValue(event, 'type')
@@ -317,16 +331,23 @@ async function parseImagesApiStreamResponse(
     }
 
     if (type === 'image_generation.completed' || type === 'image_edit.completed') {
-      completedItems.push(eventToImageResponseItem(event))
+      const item = eventToImageResponseItem(event)
+      completedItems.push(item)
     }
   }, {
     signals: [signal],
+    onEventData: async (data, complete) => {
+      if (!complete || hasPartialData) previewer?.update(data)
+      await pending
+      if (complete) previewer?.reset()
+      hasPartialData = !complete
+    },
     formatErrorMessage: appendStreamingFormatHint,
     getEventErrorMessage: getStreamEventErrorMessage,
   })
 
   if (resultPayload) {
-    return parseImagesApiResponse(resultPayload, mime)
+    return parseImagesApiResponse(resultPayload, mime, signal, onPartialImage)
   }
 
   if (!completedItems.length) {
@@ -336,13 +357,15 @@ async function parseImagesApiStreamResponse(
   const images: string[] = []
   const rawImageUrls = completedItems.map((item) => item.url).filter(isHttpUrl)
   try {
-    for (const item of completedItems) {
+    for (let index = 0; index < completedItems.length; index++) {
+      const item = completedItems[index]
       if (item.b64_json) {
         images.push(normalizeBase64Image(item.b64_json, mime))
         continue
       }
       if (isHttpUrl(item.url) || isDataUrl(item.url)) {
-        images.push(await fetchImageUrlAsDataUrl(item.url, mime, signal))
+        images.push(await fetchImageUrlAsDataUrl(item.url, mime, signal,
+          onPartialImage ? (partial) => onPartialImage({ ...partial, requestIndex: index }) : undefined))
       }
     }
   } catch (err) {
@@ -383,9 +406,15 @@ async function parseResponsesApiStreamResponse(
   response: Response,
   mime: string,
   onPartialImage?: CallApiOptions['onPartialImage'],
+  signal?: AbortSignal,
 ): Promise<CallApiResult> {
   let completedPayload: ResponsesApiResponse | null = null
   const outputItems: ResponsesOutputItem[] = []
+  let pending = Promise.resolve()
+  let hasPartialData = false
+  const previewer = onPartialImage ? createImageStreamPreviewer(mime, (partial) => {
+    pending = pending.then(() => onPartialImage(partial))
+  }) : null
 
   await readJsonServerSentEvents(response, (event) => {
     const type = getStringValue(event, 'type')
@@ -410,6 +439,13 @@ async function parseResponsesApiStreamResponse(
 
     completedPayload = payload
   }, {
+    signals: [signal],
+    onEventData: async (data, complete) => {
+      if (!complete || hasPartialData) previewer?.update(data)
+      await pending
+      if (complete) previewer?.reset()
+      hasPartialData = !complete
+    },
     formatErrorMessage: appendStreamingFormatHint,
     getEventErrorMessage: getStreamEventErrorMessage,
   })
@@ -619,10 +655,15 @@ async function callImagesApiSingle(opts: CallApiOptions, profile: ApiProfile): P
     }
 
     if (profile.streamImages && isEventStreamResponse(response)) {
-      return parseImagesApiStreamResponse(response, mime, opts.onPartialImage, controller.signal)
+      return await parseImagesApiStreamResponse(response, mime, opts.onPartialImage, controller.signal)
     }
 
-    return parseImagesApiResponse(await response.json() as ImageApiResponse, mime, controller.signal)
+    return await parseImagesApiResponse(
+      await readJsonResponseWithImagePreviews<ImageApiResponse>(response, mime, opts.onPartialImage, controller.signal),
+      mime,
+      controller.signal,
+      opts.onPartialImage,
+    )
   } finally {
     clearTimeout(timeoutId)
   }
@@ -764,7 +805,13 @@ async function createCustomMultipartBody(mapping: CustomProviderSubmitMapping, o
   return formData
 }
 
-async function extractCustomImages(payload: unknown, result: CustomProviderResultMapping, mime: string, signal?: AbortSignal): Promise<CallApiResult> {
+async function extractCustomImages(
+  payload: unknown,
+  result: CustomProviderResultMapping,
+  mime: string,
+  signal?: AbortSignal,
+  onPartialImage?: CallApiOptions['onPartialImage'],
+): Promise<CallApiResult> {
   const images: string[] = []
   const imageUrls = (result.imageUrlPaths ?? []).flatMap((path) =>
     getAllByPath(payload, path).filter((value): value is string => isHttpUrl(value) || isDataUrl(value)),
@@ -776,8 +823,11 @@ async function extractCustomImages(payload: unknown, result: CustomProviderResul
         if (typeof value === 'string' && value.trim()) images.push(normalizeBase64Image(value, mime))
       }
     }
-    for (const url of imageUrls) {
-      images.push(await fetchImageUrlAsDataUrl(url, mime, signal))
+    for (let index = 0; index < imageUrls.length; index++) {
+      const url = imageUrls[index]
+      const outputIndex = images.length
+      images.push(await fetchImageUrlAsDataUrl(url, mime, signal,
+        onPartialImage ? (partial) => onPartialImage({ ...partial, requestIndex: outputIndex }) : undefined))
     }
   } catch (err) {
     if (rawImageUrls.length > 0 && err instanceof Error) {
@@ -836,7 +886,8 @@ async function submitCustomRequest(mapping: CustomProviderSubmitMapping, opts: C
     const errorMessage = await getApiErrorMessage(response)
     throw new Error(maybeAppendStreamingHint(errorMessage, response.status, profile.streamImages))
   }
-  return response.json()
+  const mime = MIME_MAP[opts.params.output_format] || 'image/png'
+  return readJsonResponseWithImagePreviews(response, mime, opts.onPartialImage, controller.signal)
 }
 
 async function pollCustomTaskResult(
@@ -845,6 +896,7 @@ async function pollCustomTaskResult(
   taskId: string,
   mime: string,
   signal?: AbortSignal,
+  onPartialImage?: CallApiOptions['onPartialImage'],
 ): Promise<CallApiResult> {
   const proxyConfig = readClientDevProxyConfig()
   const requestHeaders = createRequestHeaders(profile)
@@ -888,7 +940,7 @@ async function pollCustomTaskResult(
     }
     if (state === 'success') {
       try {
-        return await extractCustomImages(taskPayload, poll.result, mime, signal)
+        return await extractCustomImages(taskPayload, poll.result, mime, signal, onPartialImage)
       } catch (err) {
         if (!signal?.aborted && isRecoverablePollingError(err)) continue
         throw err
@@ -933,14 +985,14 @@ async function callCustomHttpImageApi(opts: CallApiOptions, profile: ApiProfile,
       ;(err as any).rawResponsePayload = JSON.stringify(submitPayload, null, 2)
       throw err
     }
-    if (!taskId) return extractCustomImages(submitPayload, submitMapping.result ?? {}, mime, controller.signal)
+    if (!taskId) return extractCustomImages(submitPayload, submitMapping.result ?? {}, mime, controller.signal, opts.onPartialImage)
     if (!customProvider.poll) throw new Error('异步接口返回了 task_id，但服务商配置缺少 poll')
     opts.onCustomTaskEnqueued?.({ taskId })
     if (timeoutId) {
       clearTimeout(timeoutId)
       timeoutId = null
     }
-    return pollCustomTaskResult(profile, customProvider.poll, taskId, mime, controller.signal)
+    return pollCustomTaskResult(profile, customProvider.poll, taskId, mime, controller.signal, opts.onPartialImage)
   } finally {
     if (timeoutId) clearTimeout(timeoutId)
   }
@@ -983,9 +1035,12 @@ async function callCustomHttpImageApiConcurrent(
   customProvider: CustomProviderDefinition,
   n: number,
 ): Promise<CallApiResult> {
-  const results = await Promise.allSettled(Array.from({ length: n }).map(() => callCustomHttpImageApi({
+  const results = await Promise.allSettled(Array.from({ length: n }).map((_, requestIndex) => callCustomHttpImageApi({
     ...opts,
     params: { ...opts.params, n: 1 },
+    onPartialImage: opts.onPartialImage
+      ? (partial) => opts.onPartialImage?.({ ...partial, requestIndex })
+      : undefined,
   }, profile, customProvider)))
   return mergeConcurrentApiResults(results)
 }
@@ -1060,10 +1115,10 @@ async function callResponsesImageApiSingle(opts: CallApiOptions, profile: ApiPro
     }
 
     if (profile.streamImages && isEventStreamResponse(response)) {
-      return parseResponsesApiStreamResponse(response, mime, opts.onPartialImage)
+      return await parseResponsesApiStreamResponse(response, mime, opts.onPartialImage, controller.signal)
     }
 
-    const payload = await response.json() as ResponsesApiResponse
+    const payload = await readJsonResponseWithImagePreviews<ResponsesApiResponse>(response, mime, opts.onPartialImage, controller.signal)
     const imageResults = parseResponsesImageResults(payload, mime)
     const actualParams = mergeActualParams(
       imageResults[0]?.actualParams ?? {},

@@ -1,5 +1,7 @@
 import type { AppSettings, ResponsesOutputItem, TaskParams } from '../types'
 import { blobToDataUrl } from './dataUrl'
+import { createImageStreamPreviewer } from './imageStreamPreview'
+import { throwIfAborted } from './serverSentEvents'
 
 export const MIME_MAP: Record<string, string> = {
   png: 'image/png',
@@ -22,7 +24,7 @@ export interface CallApiOptions {
   skipCodexCliSizePrompt?: boolean
   onFalRequestEnqueued?: (request: { requestId: string; endpoint: string }) => void
   onCustomTaskEnqueued?: (task: { taskId: string }) => void
-  onPartialImage?: (partial: { image: string; partialImageIndex?: number; requestIndex?: number }) => void
+  onPartialImage?: (partial: { image: string; partialImageIndex?: number; requestIndex?: number; previewOnly?: boolean; toolCallId?: string; outputIndex?: number }) => void | Promise<void>
 }
 
 export interface CallApiResult {
@@ -50,6 +52,50 @@ export function isDataUrl(value: unknown): value is string {
 
 export function normalizeBase64Image(value: string, fallbackMime: string): string {
   return value.startsWith('data:') ? value : `data:${fallbackMime};base64,${value}`
+}
+
+/**
+ * 读取非 SSE JSON 响应时，尽早把已经收到的 b64 图片前缀交给预览层。
+ * 不完整的 data URL 只用于临时预览，最终结果仍由完整 JSON 解析生成。
+ */
+export async function readJsonResponseWithImagePreviews<T>(
+  response: Response,
+  fallbackMime: string,
+  onPartialImage?: CallApiOptions['onPartialImage'],
+  signal?: AbortSignal,
+): Promise<T> {
+  if (!response.body || !onPartialImage) return await response.json() as T
+
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder()
+  let pending = Promise.resolve()
+  const previewer = createImageStreamPreviewer(fallbackMime, (partial) => {
+    pending = pending.then(() => onPartialImage(partial))
+  })
+  let jsonText = ''
+  const cancelReader = () => {
+    void reader.cancel().catch(() => undefined)
+  }
+  throwIfAborted(signal)
+  signal?.addEventListener('abort', cancelReader, { once: true })
+  try {
+    while (true) {
+      throwIfAborted(signal)
+      const { done, value } = await reader.read()
+      throwIfAborted(signal)
+      if (done) break
+      jsonText += decoder.decode(value, { stream: true })
+      previewer.update(jsonText)
+      await pending
+    }
+    jsonText += decoder.decode()
+    previewer.update(jsonText)
+    await pending
+    return JSON.parse(jsonText.replace(/^\uFEFF/, '')) as T
+  } finally {
+    signal?.removeEventListener('abort', cancelReader)
+    reader.releaseLock()
+  }
 }
 
 export function getResponsesImageResultBase64(result: ResponsesOutputItem['result']): string | undefined {
@@ -161,7 +207,12 @@ async function probeNoCorsReachability(url: string, timeoutMs = 8000): Promise<'
   }
 }
 
-export async function fetchImageUrlAsDataUrl(url: string, fallbackMime: string, signal?: AbortSignal): Promise<string> {
+export async function fetchImageUrlAsDataUrl(
+  url: string,
+  fallbackMime: string,
+  signal?: AbortSignal,
+  onPartialImage?: CallApiOptions['onPartialImage'],
+): Promise<string> {
   if (isDataUrl(url)) return url
 
   let response: Response
@@ -186,6 +237,42 @@ export async function fetchImageUrlAsDataUrl(url: string, fallbackMime: string, 
 
   if (!response.ok) {
     throw new Error(`图片 URL 下载失败：HTTP ${response.status}`)
+  }
+
+  if (response.body && onPartialImage) {
+    const reader = response.body.getReader()
+    const chunks: Uint8Array<ArrayBuffer>[] = []
+    const contentType = response.headers.get('Content-Type')?.split(';')[0]
+    const mime = contentType?.startsWith('image/') ? contentType : fallbackMime
+    let received = 0
+    let lastPreviewSize = 0
+    let lastPreviewTime = 0
+
+    const cancelReader = () => {
+      void reader.cancel().catch(() => undefined)
+    }
+    throwIfAborted(signal)
+    signal?.addEventListener('abort', cancelReader, { once: true })
+    try {
+      while (true) {
+        throwIfAborted(signal)
+        const { done, value } = await reader.read()
+        throwIfAborted(signal)
+        if (done) break
+        chunks.push(value)
+        received += value.byteLength
+        const now = Date.now()
+        const threshold = lastPreviewSize ? lastPreviewSize + 48 * 1024 : 12 * 1024
+        if (received < threshold || now - lastPreviewTime < 250) continue
+        await onPartialImage({ image: await blobToDataUrl(new Blob(chunks, { type: mime }), fallbackMime), previewOnly: true })
+        lastPreviewSize = received
+        lastPreviewTime = now
+      }
+      return blobToDataUrl(new Blob(chunks, { type: mime }), fallbackMime)
+    } finally {
+      signal?.removeEventListener('abort', cancelReader)
+      reader.releaseLock()
+    }
   }
 
   const blob = await response.blob()

@@ -1,0 +1,43 @@
+{
+  "profiles": [
+    {
+      "id": "mhenwa-images",
+      "name": "Mhenwa 图片服务",
+      "provider": "openai",
+      "baseUrl": "https://api.mhenwa.cc/v1",
+      "apiKey": "",
+      "model": "gpt-image-2",
+      "apiMode": "images",
+      "usage": {
+        "gallery": { "apiMode": "images", "model": "gpt-image-2" },
+        "agent": { "mode": "hybrid", "textModel": "gpt-6-sol", "imageModel": "gpt-image-2" }
+      },
+      "apiProxy": true,
+      "streamImages": true,
+      "isDefault": true
+    },
+    {
+      "id": "mhenwa-chatgpt2api",
+      "name": "ChatGPT2API 图片服务",
+      "description": "使用 ChatGPT2API 服务分配的 API Key，两个服务的 Key 分别保存。支持画廊生图与 Agent 对话；Agent 根据对话需要调用图片接口生成或编辑图片。",
+      "provider": "openai",
+      "baseUrl": "https://image2.mhenwa.cc/v1",
+      "apiKey": "",
+      "model": "gpt-image-2",
+      "apiMode": "images",
+      "apiProxy": true,
+      "streamImages": true,
+      "responseFormatB64Json": true,
+      "agentToolFormat": "json",
+      "usage": {
+        "gallery": { "apiMode": "images", "model": "gpt-image-2" },
+        "agent": { "mode": "hybrid", "textModel": "gpt-5.6", "imageModel": "gpt-image-2" }
+      }
+    }
+  ],
+  "agent": {
+    "apiConfigMode": "hybrid",
+    "textProfileId": "mhenwa-images",
+    "imageProfileId": "mhenwa-images"
+  }
+}

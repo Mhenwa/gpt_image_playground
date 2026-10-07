@@ -1,5 +1,13 @@
-import { describe, expect, it } from 'vitest'
-import { buildApiUrl, normalizeBaseUrl } from './devProxy'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { buildApiUrl, normalizeBaseUrl, shouldUseApiProxy } from './devProxy'
+
+beforeEach(() => {
+  vi.stubEnv('VITE_DOCKER_DEPLOYMENT', 'false')
+})
+
+afterEach(() => {
+  vi.unstubAllEnvs()
+})
 
 describe('normalizeBaseUrl', () => {
   it('preserves a trailing slash used for direct endpoint joining', () => {
@@ -15,6 +23,54 @@ describe('normalizeBaseUrl', () => {
 })
 
 describe('buildApiUrl', () => {
+  it('routes every chatgpt2api endpoint to its fixed Docker proxy', () => {
+    vi.stubEnv('VITE_DOCKER_DEPLOYMENT', 'true')
+    for (const baseUrl of ['https://image2.mhenwa.cc/v1', ' https://image2.mhenwa.cc/v1/ ']) {
+      for (const path of ['models', 'images/generations', '/images/edits', 'responses']) {
+        expect(buildApiUrl(baseUrl, path, null, true)).toBe(`/api-chatgpt2api/${path.replace(/^\/+/, '')}`)
+      }
+    }
+    expect(buildApiUrl('https://api.mhenwa.cc/v1', 'models', null, true)).toBe('/api-proxy/models')
+  })
+
+  it('does not select the second proxy for untrusted variants of its fixed address', () => {
+    vi.stubEnv('VITE_DOCKER_DEPLOYMENT', 'true')
+    for (const baseUrl of [
+      'http://image2.mhenwa.cc/v1',
+      'https://image2.mhenwa.cc.evil.example/v1',
+      'https://image2.mhenwa.cc@evil.example/v1',
+      'https://user:password@image2.mhenwa.cc/v1',
+      'https://image2.mhenwa.cc:8443/v1',
+      'https://image2.mhenwa.cc/v1/extra',
+      'https://image2.mhenwa.cc/v10',
+      'https://image2.mhenwa.cc/v1?target=evil.example',
+      'https://image2.mhenwa.cc/v1#extra',
+      'https://image2.mhenwa.cc/v1?',
+      'https://image2.mhenwa.cc/v1#',
+    ]) {
+      expect(buildApiUrl(baseUrl, 'models', null, true)).toBe('/api-proxy/models')
+    }
+  })
+
+  it('leaves non-Docker proxy selection unchanged for the same address', () => {
+    expect(buildApiUrl('https://image2.mhenwa.cc/v1', 'models', null, true)).toBe('/api-proxy/models')
+  })
+
+  it('uses the direct chatgpt2api URL when proxying is disabled', () => {
+    vi.stubEnv('VITE_DOCKER_DEPLOYMENT', 'true')
+    expect(buildApiUrl('https://image2.mhenwa.cc/v1', 'models', null, false)).toBe('https://image2.mhenwa.cc/v1/models')
+  })
+
+  it('keeps the two upstream routes separate when the deployment locks proxying on', () => {
+    vi.stubEnv('VITE_DOCKER_DEPLOYMENT', 'true')
+    vi.stubEnv('VITE_API_PROXY_AVAILABLE', 'true')
+    vi.stubEnv('VITE_API_PROXY_LOCKED', 'true')
+    const useApiProxy = shouldUseApiProxy(false, null)
+    expect(useApiProxy).toBe(true)
+    expect(buildApiUrl('https://image2.mhenwa.cc/v1', 'models', null, useApiProxy)).toBe('/api-chatgpt2api/models')
+    expect(buildApiUrl('https://api.mhenwa.cc/v1', 'models', null, useApiProxy)).toBe('/api-proxy/models')
+  })
+
   it('uses the same-origin proxy prefix when API proxy is enabled', () => {
     expect(buildApiUrl('http://api.example.com/v1', 'images/edits', null, true)).toBe(
       '/api-proxy/images/edits',

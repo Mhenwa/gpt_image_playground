@@ -597,6 +597,15 @@ describe('mergePresetImportedSettings', () => {
     }],
   })
 
+  it.each([false, true])('replaces a pristine default profile with legacy or current streaming default %s', (streamImages) => {
+    const current = normalizeSettings({ profiles: [createDefaultOpenAIProfile({ streamImages })] })
+    const merged = mergeDefaultImportedSettings(current, createConfig('preset-model', 'generate')).settings
+
+    expect(merged.profiles).toHaveLength(1)
+    expect(merged.profiles[0]).toMatchObject({ id: 'source-profile', model: 'preset-model' })
+    expect(merged.activeProfileId).toBe('source-profile')
+  })
+
   it('applies each deployment change once and then keeps later local edits', () => {
     const initial = mergeDefaultImportedSettings(DEFAULT_SETTINGS, createConfig('model-v1', 'old/generate'))
     const previous = initial.settings
@@ -1529,15 +1538,16 @@ describe('custom providers', () => {
     expect(openAIProfile.transparentBackgroundMethod).toBe('api')
   })
 
-  it('uses API-mode specific streaming defaults and preserves partial image count', () => {
-    expect(createDefaultOpenAIProfile().streamImages).toBe(false)
+  it('enables streaming by default in both OpenAI API modes and preserves partial image count', () => {
+    expect(createDefaultOpenAIProfile().streamImages).toBe(true)
     expect(createDefaultOpenAIProfile({ apiMode: 'responses' }).streamImages).toBe(true)
     expect(createDefaultOpenAIProfile().streamPartialImages).toBe(1)
-    expect(DEFAULT_SETTINGS.streamImages).toBe(false)
+    expect(DEFAULT_SETTINGS.streamImages).toBe(true)
     expect(DEFAULT_SETTINGS.streamPartialImages).toBe(1)
-    expect(DEFAULT_SETTINGS.profiles[0].streamImages).toBe(false)
+    expect(DEFAULT_SETTINGS.profiles[0].streamImages).toBe(true)
     expect(DEFAULT_SETTINGS.profiles[0].streamPartialImages).toBe(1)
     expect(normalizeSettings({ apiMode: 'responses' }).streamImages).toBe(true)
+    expect(normalizeSettings({ apiMode: 'images' }).streamImages).toBe(true)
 
     const normalized = normalizeSettings({
       profiles: [
@@ -1557,6 +1567,25 @@ describe('custom providers', () => {
     })
 
     expect(clamped.profiles[0].streamPartialImages).toBe(3)
+  })
+
+  it.each(['images', 'responses'] as const)('preserves explicitly disabled streaming in restored %s profiles and legacy settings', (apiMode) => {
+    expect(createDefaultOpenAIProfile({ apiMode, streamImages: false }).streamImages).toBe(false)
+    expect(normalizeApiProfile({ apiMode }).streamImages).toBe(true)
+    expect(normalizeApiProfile({ apiMode, streamImages: false }).streamImages).toBe(false)
+    expect(normalizeSettings({ apiMode, streamImages: false }).streamImages).toBe(false)
+    expect(normalizeSettings({ profiles: [{ apiMode, streamImages: false }] }).profiles[0].streamImages).toBe(false)
+  })
+
+  it('enables streaming when switching to a new OpenAI provider draft and restores an explicitly disabled draft', () => {
+    const newProfile = switchApiProfileProvider(createDefaultFalProfile(), 'openai')
+    const original = createDefaultOpenAIProfile({ streamImages: false })
+    const switched = switchApiProfileProvider(original, 'fal')
+
+    expect(newProfile.streamImages).toBe(true)
+    expect(switched.streamImages).toBe(false)
+    expect(switchApiProfileProvider(switched, 'openai').streamImages).toBe(false)
+    expect(normalizeApiProfile({ provider: 'fal', streamImages: true }).streamImages).toBe(false)
   })
 
   it('normalizes supported reasoning efforts and ignores invalid values', () => {

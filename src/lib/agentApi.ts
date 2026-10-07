@@ -1,9 +1,11 @@
 import { DEFAULT_AGENT_MAX_TOOL_ROUNDS, DEFAULT_STREAM_PARTIAL_IMAGES, type ApiProfile, type AppSettings, type ResponsesApiResponse, type ResponsesOutputItem, type TaskParams } from '../types'
 import { buildApiUrl, readClientDevProxyConfig, shouldUseApiProxy } from './devProxy'
-import { appendStreamingFormatHint, getApiErrorMessage, getResponsesImageResultBase64, maybeAppendImageToolDroppedHint, maybeAppendStreamingHint, MIME_MAP, normalizeBase64Image, pickActualParams, PROMPT_REWRITE_GUARD_PREFIX } from './imageApiShared'
+import { appendStreamingFormatHint, getApiErrorMessage, getResponsesImageResultBase64, maybeAppendImageToolDroppedHint, maybeAppendStreamingHint, MIME_MAP, normalizeBase64Image, pickActualParams, PROMPT_REWRITE_GUARD_PREFIX, readJsonResponseWithImagePreviews } from './imageApiShared'
 import { getImageGenerationModel } from './imageModels'
 import { normalizeResponsesOutputItems } from './responsesOutputState'
 import { isEventStreamResponse, readJsonServerSentEvents, throwIfAborted } from './serverSentEvents'
+import { AGENT_TOOL_PLAN_INSTRUCTIONS, createAgentToolPlanInput, parseAgentToolPlan } from './agentToolPlan'
+import { createImageStreamPreviewer } from './imageStreamPreview'
 
 export interface AgentApiResultImage {
   toolCallId?: string
@@ -16,6 +18,14 @@ export interface AgentApiResultImage {
 export interface AgentApiImageToolFailure {
   toolCallId: string
   error: string
+}
+
+export interface AgentApiPartialImage {
+  toolCallId: string
+  image: string
+  partialImageIndex?: number
+  outputIndex?: number
+  previewOnly?: boolean
 }
 
 export interface AgentApiResult {
@@ -448,13 +458,24 @@ async function parseAgentStreamResponse(
   onTextDelta?: (delta: string) => void,
   onOutputItems?: (outputItems: ResponsesOutputItem[]) => void,
   onImageToolStarted?: (event: { toolCallId: string; outputIndex?: number }) => void | Promise<void>,
-  onImagePartialImage?: (event: { toolCallId: string; image: string; partialImageIndex?: number; outputIndex?: number }) => void | Promise<void>,
+  onImagePartialImage?: (event: AgentApiPartialImage) => void | Promise<void>,
   onImageToolCompleted?: (image: AgentApiResultImage) => void | Promise<void>,
   onImageToolFailed?: (event: AgentApiImageToolFailure) => void | Promise<void>,
 ): Promise<AgentApiResult> {
   let completedPayload: ResponsesApiResponse | null = null
   const outputItems: ResponsesOutputItem[] = []
   let streamedText = ''
+  let latestImageToolId: string | undefined
+  let hasPartialData = false
+  let previewCallbacks = Promise.resolve()
+  const previewer = onImagePartialImage ? createImageStreamPreviewer(mime, (preview) => {
+    const toolCallId = preview.toolCallId ?? latestImageToolId
+    if (!toolCallId) return
+    previewCallbacks = previewCallbacks.then(async () => {
+      throwIfAborted(signal, callerSignal)
+      await onImagePartialImage({ ...preview, toolCallId })
+    })
+  }) : undefined
 
   const publishOutputItems = (items: ResponsesOutputItem[], outputIndices?: Array<number | undefined>) => {
     for (let i = 0; i < items.length; i += 1) {
@@ -552,6 +573,7 @@ async function parseAgentStreamResponse(
     if (type === 'response.output_item.added') {
       const item = payload.output?.[0]
       if (item?.type === 'image_generation_call' && typeof item.id === 'string' && item.id) {
+        latestImageToolId = item.id
         await onImageToolStarted?.({
           toolCallId: item.id,
           outputIndex: getNumberValue(event, 'output_index'),
@@ -580,6 +602,12 @@ async function parseAgentStreamResponse(
     signals: [signal, callerSignal],
     formatErrorMessage: appendStreamingFormatHint,
     getEventErrorMessage: getStreamEventErrorMessage,
+    onEventData: async (data, complete) => {
+      if (!complete || hasPartialData) previewer?.update(data)
+      hasPartialData = !complete
+      if (complete) previewer?.reset()
+      await previewCallbacks
+    },
   })
 
   throwIfAborted(signal, callerSignal)
@@ -607,7 +635,7 @@ export async function callAgentResponsesApi(opts: {
   onTextDelta?: (delta: string) => void
   onOutputItems?: (outputItems: ResponsesOutputItem[]) => void
   onImageToolStarted?: (event: { toolCallId: string; outputIndex?: number }) => void | Promise<void>
-  onImagePartialImage?: (event: { toolCallId: string; image: string; partialImageIndex?: number; outputIndex?: number }) => void | Promise<void>
+  onImagePartialImage?: (event: AgentApiPartialImage) => void | Promise<void>
   onImageToolCompleted?: (image: AgentApiResultImage) => void | Promise<void>
   onImageToolFailed?: (event: AgentApiImageToolFailure) => void | Promise<void>
 }): Promise<AgentApiResult> {
@@ -622,11 +650,14 @@ export async function callAgentResponsesApi(opts: {
   signal?.addEventListener('abort', abortFromCaller, { once: true })
 
   try {
+    const useToolPlan = profile.agentToolFormat === 'json'
     const body: Record<string, unknown> = {
       model: profile.model,
-      instructions: createAgentInstructions(settings, (imageProfile ?? profile).codexCli ? params.size : undefined),
-      input,
-      tools: createAgentTools(params, profile, imageProfile, settings, maskDataUrl),
+      instructions: [createAgentInstructions(settings, (imageProfile ?? profile).codexCli ? params.size : undefined), ...(useToolPlan ? [AGENT_TOOL_PLAN_INSTRUCTIONS] : [])].join('\n\n'),
+      input: useToolPlan ? createAgentToolPlanInput(input) : input,
+      ...(useToolPlan
+        ? (settings.agentWebSearch ? { tools: [{ type: 'web_search' }] } : {})
+        : { tools: createAgentTools(params, profile, imageProfile, settings, maskDataUrl) }),
     }
     if (profile.reasoningEffort) body.reasoning = { effort: profile.reasoningEffort }
     if (profile.streamImages) {
@@ -647,13 +678,45 @@ export async function callAgentResponsesApi(opts: {
     }
 
     if (profile.streamImages && isEventStreamResponse(response)) {
-      return parseAgentStreamResponse(response, mime, controller.signal, signal, onTextDelta, onOutputItems, onImageToolStarted, onImagePartialImage, onImageToolCompleted, onImageToolFailed)
+      if (useToolPlan) {
+        // 计划 JSON 在完整验证前不能显示或执行，避免流式中泄漏内部工具参数。
+        const result = await parseAgentStreamResponse(response, mime, controller.signal, signal)
+        const plan = parseAgentToolPlan(result.text)
+        throwIfAborted(controller.signal, signal)
+        if (plan.text) onTextDelta?.(plan.text)
+        throwIfAborted(controller.signal, signal)
+        const outputItems = [...(result.outputItems ?? []).filter((item) => item.type === 'web_search_call'), ...plan.outputItems]
+        onOutputItems?.(outputItems)
+        return { ...result, text: plan.text, images: [], outputItems }
+      }
+      return await parseAgentStreamResponse(response, mime, controller.signal, signal, onTextDelta, onOutputItems, onImageToolStarted, onImagePartialImage, onImageToolCompleted, onImageToolFailed)
     }
 
-    const rawPayload = await response.json() as unknown
+    const rawPayload = await readJsonResponseWithImagePreviews<unknown>(response, mime,
+      !useToolPlan && onImagePartialImage ? async (partial) => {
+        if (!partial.toolCallId) return
+        throwIfAborted(controller.signal, signal)
+        await onImagePartialImage({ ...partial, toolCallId: partial.toolCallId })
+      } : undefined,
+      controller.signal,
+    )
     const payload = normalizeResponsePayload(rawPayload)
     if (!payload) throw new Error('Agent 接口返回格式无效')
     throwIfAborted(controller.signal, signal)
+    if (useToolPlan) {
+      const plan = parseAgentToolPlan(extractText(payload))
+      const outputItems = [...(payload.output ?? []).filter((item) => item.type === 'web_search_call'), ...plan.outputItems]
+      if (profile.streamImages && plan.text) onTextDelta?.(plan.text)
+      throwIfAborted(controller.signal, signal)
+      onOutputItems?.(outputItems)
+      return {
+        responseId: payload.id,
+        text: plan.text,
+        images: [],
+        outputItems,
+        rawResponsePayload: JSON.stringify(payload, null, 2),
+      }
+    }
     return {
       responseId: payload.id,
       text: extractText(payload),
@@ -746,7 +809,7 @@ export async function callBatchImageSingle(opts: {
   allowPromptRewrite?: boolean
   signal?: AbortSignal
   onImageToolStarted?: () => void | Promise<void>
-  onPartialImage?: (event: { image: string; partialImageIndex?: number }) => void | Promise<void>
+  onPartialImage?: (event: { image: string; partialImageIndex?: number; previewOnly?: boolean }) => void | Promise<void>
   onImageToolCompleted?: (image: AgentApiResultImage) => void | Promise<void>
 }): Promise<BatchImageCallResult> {
   const { profile, params, batchItemId, prompt, referenceImageDataUrls, referenceIds, allowPromptRewrite, signal, onImageToolStarted, onPartialImage, onImageToolCompleted } = opts
@@ -830,6 +893,14 @@ export async function callBatchImageSingle(opts: {
       await onImageToolStarted?.()
       let completedImage: AgentApiResultImage | null = null
       let rawPayload: string | undefined
+      let hasPartialData = false
+      let previewCallbacks = Promise.resolve()
+      const previewer = onPartialImage ? createImageStreamPreviewer(mime, (preview) => {
+        previewCallbacks = previewCallbacks.then(async () => {
+          throwIfAborted(controller.signal, signal)
+          await onPartialImage(preview)
+        })
+      }) : undefined
 
       await readJsonServerSentEvents(response, async (event) => {
         const type = getStringValue(event, 'type')
@@ -873,6 +944,12 @@ export async function callBatchImageSingle(opts: {
         signals: [controller.signal, signal],
         formatErrorMessage: appendStreamingFormatHint,
         getEventErrorMessage: getStreamEventErrorMessage,
+        onEventData: async (data, complete) => {
+          if (!complete || hasPartialData) previewer?.update(data)
+          hasPartialData = !complete
+          if (complete) previewer?.reset()
+          await previewCallbacks
+        },
       })
 
       return {
@@ -884,7 +961,7 @@ export async function callBatchImageSingle(opts: {
     }
 
     // Non-streaming
-    const payload = normalizeResponsePayload(await response.json())
+    const payload = normalizeResponsePayload(await readJsonResponseWithImagePreviews(response, mime, onPartialImage, controller.signal))
     if (!payload) throw new Error('图像接口返回格式无效')
     const images = extractImages(payload, mime)
     const image = images[0] ?? null

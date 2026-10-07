@@ -186,3 +186,11 @@ else params = baseParams
 - `src/lib/apiProfiles.ts` 包含多供应商配置，修改时注意向后兼容。
 - `src/lib/db.ts` 是 IndexedDB 封装层，修改 schema 时需升级 `DB_VERSION` 并处理 `onupgradeneeded`。
 - 修改完成后优先运行 `npm run build` 验证编译，再运行 `npm test` 验证测试。
+
+## 网站同步发布
+
+- 用户已授权：本项目的功能修改完成后，默认同时发布到 `https://draw.mhenwa.cc`，无需再次询问是否部署；用户明确要求仅本地修改时除外。
+- 当前部署服务器为 `43.108.38.169`，项目目录 `/opt/gpt-image-playground`，Compose 服务 `playground`、容器 `gpt-image-playground`；部署前仍须核验域名及容器状态。
+- 发布前核验实际服务器、容器及当前部署配置，在本机构建并完成测试，保留现有 API 代理与预置设置。
+- 发布时保留可回滚的旧镜像或备份，同步更新 Service Worker 的定制补丁缓存标识。
+- 发布后验证网站可访问及本次功能生效；如果缺少访问凭据或部署失败，明确报告阻塞，不把本地完成当成已上线。

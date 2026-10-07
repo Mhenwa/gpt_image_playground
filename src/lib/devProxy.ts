@@ -66,6 +66,10 @@ export function buildApiUrl(
   const endpointPath = path.replace(/^\/+/, '')
 
   if (useApiProxy) {
+    // 第二预置只匹配固定地址，避免把任意 URL 变成可指定上游的代理。
+    if (readRuntimeEnv(import.meta.env.VITE_DOCKER_DEPLOYMENT) === 'true' && /^https:\/\/image2\.mhenwa\.cc\/v1\/?$/.test(trimmedBaseUrl)) {
+      return `/api-chatgpt2api/${endpointPath}`
+    }
     return `${proxyConfig?.prefix ?? DEFAULT_PROXY_PREFIX}/${endpointPath}`
   }
 

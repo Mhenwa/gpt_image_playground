@@ -1,7 +1,7 @@
-import { useEffect, type CSSProperties } from 'react'
+import { useEffect, useState, type CSSProperties } from 'react'
 import { initStore, restoreExplicitPresetConfig, useStore } from './store'
 import { buildSettingsFromUrlParams, clearUrlSettingParams, getExplicitUrlSettingsIds, hasUrlSettingParams } from './lib/urlSettings'
-import { createDefaultOpenAIProfile, hasDefaultPresetConfig, isAgentTextApiProfile, migrateSettingsToServiceConfig, normalizeSettings } from './lib/apiProfiles'
+import { createDefaultOpenAIProfile, getAgentImageApiProfile, getAgentTextApiProfile, getGalleryApiProfile, hasDefaultPresetConfig, isAgentTextApiProfile, migrateSettingsToServiceConfig, normalizeSettings } from './lib/apiProfiles'
 import { getCustomProviderConfigUrl, hasEmbeddedDefaultConfig, loadCustomProviderSettingsFromUrl, loadEmbeddedDefaultConfig } from './lib/customProviderConfigUrl'
 import { getDefaultPresetProfileId, getPresetProfileIds, isPresetConfigOnlyEnabled, setPresetConfig } from './lib/presetConfig'
 import { useDockerApiUrlMigrationNotice } from './hooks/useDockerApiUrlMigrationNotice'
@@ -25,12 +25,18 @@ import { useGlobalClickSuppression } from './lib/clickSuppression'
 let defaultConfigImportStarted = false
 
 export default function App() {
+  const [apiOnboardingOpen, setApiOnboardingOpen] = useState(false)
   const appMode = useStore((s) => s.appMode)
+  const showSettings = useStore((s) => s.showSettings)
   const sidebarCollapsed = useStore((s) => s.agentSidebarCollapsed)
   const filterFavorite = useStore((s) => s.filterFavorite)
   const activeFavoriteCollectionId = useStore((s) => s.activeFavoriteCollectionId)
   useDockerApiUrlMigrationNotice()
   useGlobalClickSuppression()
+
+  useEffect(() => {
+    if (!showSettings) setApiOnboardingOpen(false)
+  }, [showSettings])
 
   useEffect(() => {
     if (defaultConfigImportStarted) return
@@ -110,7 +116,15 @@ export default function App() {
                 : defaultPresetId ?? [...presetIds][0],
             })
           : current.settings
-        current.setSettings(migrateSettingsToServiceConfig(await applyUrlSettings(settings)))
+        const nextSettings = migrateSettingsToServiceConfig(await applyUrlSettings(settings))
+        current.setSettings(nextSettings)
+        const keysReady = useStore.getState().appMode === 'agent'
+          ? Boolean(getAgentTextApiProfile(nextSettings)?.apiKey.trim() && getAgentImageApiProfile(nextSettings)?.apiKey.trim())
+          : Boolean(getGalleryApiProfile(nextSettings).apiKey.trim())
+        if (!keysReady) {
+          setApiOnboardingOpen(true)
+          useStore.getState().setShowSettings(true, 'api')
+        }
         clearAppliedUrlSettings()
       })
       .catch((error) => {
@@ -118,7 +132,15 @@ export default function App() {
         setPresetConfig(null)
         const state = useStore.getState()
         void applyUrlSettings(state.settings).then((settings) => {
-          useStore.getState().setSettings(migrateSettingsToServiceConfig(settings))
+          const nextSettings = migrateSettingsToServiceConfig(settings)
+          useStore.getState().setSettings(nextSettings)
+          const keysReady = useStore.getState().appMode === 'agent'
+            ? Boolean(getAgentTextApiProfile(nextSettings)?.apiKey.trim() && getAgentImageApiProfile(nextSettings)?.apiKey.trim())
+            : Boolean(getGalleryApiProfile(nextSettings).apiKey.trim())
+          if (!keysReady) {
+            setApiOnboardingOpen(true)
+            useStore.getState().setShowSettings(true, 'api')
+          }
           clearAppliedUrlSettings()
         })
       })
@@ -151,7 +173,7 @@ export default function App() {
       <InputBar />
       <DetailModal />
       <Lightbox />
-      <SettingsModal />
+      <SettingsModal onboarding={apiOnboardingOpen} onOnboardingClose={() => setApiOnboardingOpen(false)} />
       <ConfirmDialog />
       <SupportPromptModal />
       <FavoriteCollectionPickerModal />

@@ -20,7 +20,7 @@ import type {
   StoredImageThumbnail,
 } from './types'
 import { DEFAULT_AGENT_MAX_TOOL_ROUNDS, DEFAULT_PARAMS } from './types'
-import { DEFAULT_SETTINGS, getActiveApiProfile, getAgentImageApiProfile, getAgentTextApiProfile, getCustomProviderDefinition, getGalleryApiProfile, mergeImportedSettings, mergePresetImportedSettings, normalizeSettings, validateApiProfile } from './lib/apiProfiles'
+import { DEFAULT_SETTINGS, getActiveApiProfile, getAgentImageApiProfile, getAgentTextApiProfile, getApiProfileKey, getCustomProviderDefinition, getGalleryApiProfile, mergeImportedSettings, mergePresetImportedSettings, normalizeSettings, validateApiProfile } from './lib/apiProfiles'
 import { createRequestSettingsForProfile } from './lib/requestSettings'
 import { enforcePresetConfigPolicy, getPresetConfig, getPresetProfileIds, getPresetProviderIds, isPresetConfigDeletionPrevented, isPresetConfigOnlyEnabled, isPresetConfigParamsLocked, isPresetProfile, isPresetProviderDeletionPrevented } from './lib/presetConfig'
 import { dismissAllTooltips } from './lib/tooltipDismiss'
@@ -524,7 +524,7 @@ export const useStore = create<AppState>()(
         if (activeProfile.usage && agentValidationError) {
           state.setConfirmDialog({
             title: '请完善 Agent 配置',
-            message: `${agentValidationError.message}\n\n画廊和 Agent 共用当前服务的 API 地址与 Key，不需要再创建一份连接配置。`,
+            message: `${agentValidationError.message}\n\n画廊和 Agent 使用当前服务的 API 地址，可在 API Key 高级选项中分别填写生图和对话 Key。`,
             confirmText: '去设置',
             cancelText: '取消',
             action: () => useStore.getState().setShowSettings(true, 'agent'),
@@ -1209,7 +1209,10 @@ export function getTaskApiProfile(settings: AppSettings, task: TaskRecord): ApiP
   if (!task.apiProfileId) return null
   const profile = normalized.profiles.find((item) => item.id === task.apiProfileId)
   if (!profile) return null
-  if (!profile.usage) return profile
+  if (!profile.usage) return {
+    ...profile,
+    apiKey: getApiProfileKey(profile, task.agentConversationId && task.apiMode === 'responses' ? 'text' : 'image'),
+  }
   const profileSettings = normalizeSettings({ profiles: normalized.profiles, customProviders: normalized.customProviders, activeProfileId: profile.id })
   let resolved = task.agentConversationId
     ? getAgentImageApiProfile(profileSettings) ?? getGalleryApiProfile(profileSettings)
@@ -1217,7 +1220,7 @@ export function getTaskApiProfile(settings: AppSettings, task: TaskRecord): ApiP
   // A queued task retains the model/protocol that was displayed at submission,
   // even if the service's defaults are changed while it is running.
   const apiMode = task.apiMode ?? resolved.apiMode
-  if (apiMode === 'responses' && profile.provider === 'openai') {
+  if (task.agentConversationId && apiMode === 'responses' && profile.provider === 'openai') {
     // A historical native task still needs a text mainline model when the
     // current service has since been changed to mixed mode or disabled.
     const textSettings = normalizeSettings({
@@ -2631,7 +2634,8 @@ async function executeAgentRound(
       : conversation.messages.find((message) => message.roundId === roundId && message.role === 'assistant') ?? null
     const assistantMessageId = existingAssistantMessage?.id ?? genId()
     const resumedAssistantContent = resume ? existingAssistantMessage?.content.trim() ?? '' : ''
-    const shouldStreamAssistantMessage = activeProfile.streamImages === true
+    const useToolPlan = activeProfile.agentToolFormat === 'json'
+    const shouldStreamAssistantMessage = activeProfile.streamImages === true || useToolPlan
     const imageRequestSettings = createSettingsForApiProfile(requestSettings, imageProfile)
     const imageParams = normalizeParamsForSettings(params, imageRequestSettings, { hasInputImages: round.inputImageIds.length > 0, agentMode: true })
     const streamingTaskIds: string[] = resume ? [...round.outputTaskIds] : []
@@ -2844,6 +2848,9 @@ async function executeAgentRound(
       })
     }
     let reachedToolLimit = resume ? toolCallsUsed >= maxToolCalls : false
+    let planningRoundsUsed = 0
+    let reachedPlanningLimit = false
+    let stoppedWithoutImageWork = false
     let pendingToolTextSeparator = false
 
     // Helper: resolve reference image ids to data URLs for batch image calls
@@ -2898,7 +2905,7 @@ async function executeAgentRound(
       referenceImageDataUrls: string[]
       taskParams: TaskParams
       signal: AbortSignal
-      onPartialImage?: (event: { image: string; partialImageIndex?: number }) => void | Promise<void>
+      onPartialImage?: (event: { image: string; partialImageIndex?: number; previewOnly?: boolean }) => void | Promise<void>
     }) => {
       const result = await callImageApi({
         settings: imageRequestSettings,
@@ -2908,7 +2915,11 @@ async function executeAgentRound(
         skipCodexCliSizePrompt: true,
         onPartialImage: opts.onPartialImage
           ? (partial) => {
-              void opts.onPartialImage?.({ image: partial.image, partialImageIndex: partial.partialImageIndex ?? partial.requestIndex })
+              return opts.onPartialImage?.({
+                image: partial.image,
+                partialImageIndex: partial.partialImageIndex ?? partial.requestIndex,
+                previewOnly: partial.previewOnly,
+              })
             }
           : undefined,
         onFalRequestEnqueued: (request) => {
@@ -2972,12 +2983,12 @@ async function executeAgentRound(
           referenceImageDataUrls: references.dataUrls,
           taskParams,
           signal: controller.signal,
-          onPartialImage: async ({ image, partialImageIndex }) => {
+          onPartialImage: async ({ image, partialImageIndex, previewOnly }) => {
             if (controller.signal.aborted) return
             const taskId = taskIdByToolCallId.get(toolCallId)
             if (taskId) {
-              useStore.getState().setTaskStreamPreview(taskId, image, partialImageIndex)
-              if (partialImageIndex === 0 || partialImageIndex == null) void persistTaskStreamPartialImage(taskId, image)
+              useStore.getState().setTaskStreamPreview(taskId, image)
+              if (!previewOnly && (partialImageIndex === 0 || partialImageIndex == null)) void persistTaskStreamPartialImage(taskId, image)
             }
           },
         })
@@ -3048,12 +3059,12 @@ async function executeAgentRound(
                 referenceImageDataUrls: references.dataUrls,
                 taskParams,
                 signal: controller.signal,
-                onPartialImage: async ({ image, partialImageIndex }) => {
+                onPartialImage: async ({ image, partialImageIndex, previewOnly }) => {
                   if (controller.signal.aborted) return
                   const taskId = taskIdByToolCallId.get(batchToolCallId)
                   if (taskId) {
-                    useStore.getState().setTaskStreamPreview(taskId, image, partialImageIndex)
-                    if (partialImageIndex === 0 || partialImageIndex == null) void persistTaskStreamPartialImage(taskId, image)
+                    useStore.getState().setTaskStreamPreview(taskId, image)
+                    if (!previewOnly && (partialImageIndex === 0 || partialImageIndex == null)) void persistTaskStreamPartialImage(taskId, image)
                   }
                 },
               })),
@@ -3072,18 +3083,16 @@ async function executeAgentRound(
                     if (controller.signal.aborted) return
                   }
                 : undefined,
-              onPartialImage: shouldStreamAssistantMessage
-                ? async ({ image, partialImageIndex }) => {
-                    if (controller.signal.aborted) return
-                    const taskId = taskIdByToolCallId.get(batchToolCallId)
-                    if (taskId) {
-                      useStore.getState().setTaskStreamPreview(taskId, image, partialImageIndex)
-                      if (partialImageIndex === 0 || partialImageIndex == null) {
-                        void persistTaskStreamPartialImage(taskId, image)
-                      }
-                    }
+              onPartialImage: async ({ image, partialImageIndex, previewOnly }) => {
+                if (controller.signal.aborted) return
+                const taskId = taskIdByToolCallId.get(batchToolCallId)
+                if (taskId) {
+                  useStore.getState().setTaskStreamPreview(taskId, image)
+                  if (!previewOnly && (partialImageIndex === 0 || partialImageIndex == null)) {
+                    void persistTaskStreamPartialImage(taskId, image)
                   }
-                : undefined,
+                }
+              },
               onImageToolCompleted: shouldStreamAssistantMessage
                 ? async (image) => {
                     if (controller.signal.aborted) return
@@ -3148,7 +3157,15 @@ async function executeAgentRound(
 
     while (true) {
       if (controller.signal.aborted) throw createAgentAbortError()
-      if (reachedToolLimit) break
+      if (reachedToolLimit && !useToolPlan) break
+      if (planningRoundsUsed >= maxToolCalls + (useToolPlan ? 1 : 0)) {
+        reachedPlanningLimit = true
+        break
+      }
+      // 失败或空转的规划也消耗轮数，另留一轮给兼容接口完成文字收尾。
+      const finalTextOnly = useToolPlan && (reachedToolLimit || planningRoundsUsed >= maxToolCalls)
+      if (finalTextOnly && !reachedToolLimit) reachedPlanningLimit = true
+      planningRoundsUsed += 1
       const textBeforeResponse = accumulatedText
       let currentResponseOutputItems: ResponsesOutputItem[] = []
       const result = await callAgentResponsesApi({
@@ -3156,7 +3173,9 @@ async function executeAgentRound(
         profile: activeProfile,
         imageProfile,
         params: imageParams,
-        input: apiInputForTurn,
+        input: finalTextOnly
+          ? [...apiInputForTurn, { role: 'user', content: [{ type: 'input_text', text: '[System] The application has stopped image tools for this turn. Return a final user-facing text summary with tool_calls: []. Do not generate more images or call continue_generation.' }] }]
+          : apiInputForTurn,
         maskDataUrl,
         signal: controller.signal,
         onTextDelta: shouldStreamAssistantMessage
@@ -3187,17 +3206,15 @@ async function executeAgentRound(
               await ensureStreamingAgentTask(toolCallId)
             }
           : undefined,
-        onImagePartialImage: shouldStreamAssistantMessage
-          ? async ({ toolCallId, image, partialImageIndex }) => {
-              if (controller.signal.aborted) return
-              const taskId = await ensureStreamingAgentTask(toolCallId)
-              if (controller.signal.aborted) return
-              useStore.getState().setTaskStreamPreview(taskId, image, partialImageIndex)
-              if (partialImageIndex === 0 || partialImageIndex == null) {
-                void persistTaskStreamPartialImage(taskId, image)
-              }
-            }
-          : undefined,
+        onImagePartialImage: async ({ toolCallId, image, partialImageIndex, previewOnly }) => {
+          if (controller.signal.aborted) return
+          const taskId = await ensureStreamingAgentTask(toolCallId)
+          if (controller.signal.aborted) return
+          useStore.getState().setTaskStreamPreview(taskId, image)
+          if (!previewOnly && (partialImageIndex === 0 || partialImageIndex == null)) {
+            void persistTaskStreamPartialImage(taskId, image)
+          }
+        },
         onImageToolCompleted: shouldStreamAssistantMessage
           ? async (image) => {
               if (controller.signal.aborted) return
@@ -3327,13 +3344,16 @@ async function executeAgentRound(
       // Count built-in tool calls (image_generation, web_search) for budget tracking
       const responseToolCalls = countResponseToolCalls(currentResponseOutputItems)
       toolCallsUsed += responseToolCalls
+      const hasImageWork = imageFunctionCalls.length > 0 || batchFunctionCalls.length > 0 || responseToolCalls > 0
 
       // Collect function_call_output items for all function calls that need responses
       const functionCallOutputs: ResponsesOutputItem[] = []
 
       if (imageFunctionCalls.length > 0) {
         for (const fc of imageFunctionCalls) {
-          const output = await executeSingleImageFunctionCall(fc)
+          const output = finalTextOnly
+            ? JSON.stringify({ status: 'stopped', reason: 'Image tool budget exhausted' })
+            : await executeSingleImageFunctionCall(fc)
           if (output == null) continue
           functionCallOutputs.push({
             type: 'function_call_output',
@@ -3345,7 +3365,9 @@ async function executeAgentRound(
 
       if (batchFunctionCalls.length > 0) {
         for (const fc of batchFunctionCalls) {
-          const output = await executeBatchFunctionCall(fc)
+          const output = finalTextOnly
+            ? JSON.stringify({ status: 'stopped', reason: 'Image tool budget exhausted' })
+            : await executeBatchFunctionCall(fc)
           functionCallOutputs.push({
             type: 'function_call_output',
             call_id: fc.call_id,
@@ -3358,7 +3380,10 @@ async function executeAgentRound(
         functionCallOutputs.push({
           type: 'function_call_output',
           call_id: fc.call_id,
-          output: JSON.stringify({ status: 'continued' }),
+          // 单独的继续指令没有新的图片工作，补齐结果后直接结束，避免空转。
+          output: JSON.stringify(finalTextOnly || !hasImageWork
+            ? { status: 'stopped', reason: finalTextOnly ? 'Image tool budget exhausted' : 'No image tool work in this response' }
+            : { status: 'continued' }),
         })
       }
 
@@ -3381,7 +3406,8 @@ async function executeAgentRound(
       )
 
       // If no function calls need output → model decided the task is done → break
-      if (effectiveFunctionCallOutputs.length === 0) {
+      if (effectiveFunctionCallOutputs.length === 0 || finalTextOnly || !hasImageWork) {
+        stoppedWithoutImageWork = !hasImageWork && continueFunctionCalls.length > 0
         accumulatedOutputItems = accumulatedOutputItemsWithFunctionOutputs
         updateAgentConversation(conversationId, (current) => ({
           ...current,
@@ -3399,7 +3425,7 @@ async function executeAgentRound(
 
       if (toolCallsUsed >= maxToolCalls) {
         reachedToolLimit = true
-        break
+        if (!useToolPlan) break
       }
 
       // Build continuation input with function call outputs and available refs
@@ -3441,12 +3467,14 @@ async function executeAgentRound(
     const responseOutput = latestRound
       ? scrubResponseOutputForDeletedAgentTasks(latestRound, accumulatedOutputItems, deletedTasks, [...latestTasks, ...deletedTasks])
       : accumulatedOutputItems
-    const limitNotice = reachedToolLimit ? `已达到最大工具调用次数（${maxToolCalls}），已停止自动续跑。` : ''
+    const limitNotice = reachedPlanningLimit
+      ? `已达到最大规划轮数（${maxToolCalls}），已停止自动续跑。`
+      : reachedToolLimit ? `已达到最大工具调用次数（${maxToolCalls}），已停止自动续跑。` : ''
     const joinedText = textSegments.join('\n\n').trim()
     const finalContent = [joinedText, limitNotice]
       .filter(Boolean)
       .join(joinedText ? '\n\n' : '')
-      || (taskIds.length > 0 || outputIds.length > 0 ? '图像已生成。' : '')
+      || (outputIds.length > 0 ? '图像已生成。' : taskIds.length > 0 ? '图像生成未完成。' : stoppedWithoutImageWork ? '本轮没有新的图像任务，已停止自动续跑。' : '')
 
     const assistantMessage: AgentMessage = {
       id: assistantMessageId,
@@ -3633,8 +3661,9 @@ async function executeTask(taskId: string) {
         })
       },
       onPartialImage: (partial) => {
-        useStore.getState().setTaskStreamPreview(taskId, partial.image, partial.requestIndex)
-        void persistTaskStreamPartialImage(taskId, partial.image)
+        if (useStore.getState().tasks.find((task) => task.id === taskId)?.status !== 'running') return
+        useStore.getState().setTaskStreamPreview(taskId, partial.image, partial.requestIndex ?? (partial.previewOnly ? partial.partialImageIndex : undefined))
+        if (!partial.previewOnly) void persistTaskStreamPartialImage(taskId, partial.image)
       },
     })
 

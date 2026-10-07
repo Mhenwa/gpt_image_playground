@@ -102,8 +102,8 @@ const SUB2API_PROVIDER: CustomProviderDefinition = {
 
 type ApiProfileProviderDraft = NonNullable<ApiProfile['providerDrafts']>[ApiProvider]
 
-function getDefaultStreamImages(provider: ApiProvider, apiMode: ApiMode): boolean {
-  return provider === 'openai' && apiMode === 'responses'
+function getDefaultStreamImages(provider: ApiProvider): boolean {
+  return provider === 'openai'
 }
 
 export { normalizeReasoningEffort, normalizeStreamPartialImages } from './defaultApiUrl'
@@ -153,6 +153,10 @@ export function isAgentTextApiProfile(profile: ApiProfile): boolean {
   return profile.provider === 'openai' && (profile.apiMode === 'responses' || Boolean(profile.usage))
 }
 
+export function getApiProfileKey(profile: ApiProfile, purpose: 'image' | 'text'): string {
+  return (purpose === 'image' ? profile.imageApiKey : profile.textApiKey)?.trim() || profile.apiKey.trim()
+}
+
 function normalizeProfileUsage(input: unknown, fallback: ApiProfile): ApiProfileUsage | undefined {
   const record = isRecord(input) ? input : {}
   if (!('gallery' in record) && !('agent' in record)) return undefined
@@ -164,7 +168,9 @@ function normalizeProfileUsage(input: unknown, fallback: ApiProfile): ApiProfile
   const galleryModel = typeof gallery.model === 'string' && gallery.model.trim()
     ? gallery.model.trim()
     : fallback.apiMode === 'responses' ? (fallback.imageGenerationModel?.trim() || DEFAULT_IMAGES_MODEL) : fallback.model
-  const mode = agent.mode === 'native' || agent.mode === 'hybrid' || agent.mode === 'off' ? agent.mode : undefined
+  const mode = fallback.agentToolFormat === 'json' && agent.mode === 'native'
+    ? 'hybrid'
+    : agent.mode === 'native' || agent.mode === 'hybrid' || agent.mode === 'off' ? agent.mode : undefined
   const textModel = typeof agent.textModel === 'string' && agent.textModel.trim() ? agent.textModel.trim() : undefined
   const imageModel = typeof agent.imageModel === 'string' && agent.imageModel.trim() ? agent.imageModel.trim() : undefined
   return {
@@ -193,11 +199,12 @@ function getServiceImageModel(profile: ApiProfile, usage: 'gallery' | 'agent'): 
 
 /** A request snapshot must not retain service preferences: re-normalizing it would re-route the request. */
 function resolveServiceGalleryProfile(profile: ApiProfile): ApiProfile {
-  if (profile.provider !== 'openai') return { ...profile, usage: undefined, apiMode: 'images' }
+  if (profile.provider !== 'openai') return { ...profile, apiKey: getApiProfileKey(profile, 'image'), usage: undefined, apiMode: 'images' }
   const apiMode = profile.provider === 'openai' ? profile.usage?.gallery?.apiMode ?? profile.apiMode : 'images'
   const imageModel = getServiceImageModel(profile, 'gallery')
   return {
     ...profile,
+    apiKey: getApiProfileKey(profile, 'image'),
     usage: undefined,
     apiMode,
     model: apiMode === 'responses' ? getServiceTextModel(profile) : imageModel,
@@ -411,7 +418,7 @@ export function normalizeCustomProviderDefinitions(input: unknown): CustomProvid
 
 export function createDefaultOpenAIProfile(overrides: Partial<ApiProfile> = {}): ApiProfile {
   const apiMode = overrides.apiMode ?? DEFAULT_API_URL_PATCH?.apiMode ?? 'images'
-  const streamImages = overrides.streamImages ?? DEFAULT_API_URL_PATCH?.streamImages ?? getDefaultStreamImages('openai', apiMode)
+  const streamImages = overrides.streamImages ?? DEFAULT_API_URL_PATCH?.streamImages ?? getDefaultStreamImages('openai')
 
   const profile: ApiProfile = {
     id: DEFAULT_OPENAI_PROFILE_ID,
@@ -462,6 +469,8 @@ export function switchApiProfileProvider(profile: ApiProfile, provider: ApiProvi
     ...profile.providerDrafts,
     [profile.provider]: {
       baseUrl: profile.baseUrl,
+      imageApiKey: profile.imageApiKey,
+      textApiKey: profile.textApiKey,
       model: profile.model,
       imageGenerationModel: profile.imageGenerationModel,
       apiMode: profile.apiMode,
@@ -482,6 +491,8 @@ export function switchApiProfileProvider(profile: ApiProfile, provider: ApiProvi
       ...profile,
       provider,
       usage: undefined,
+      imageApiKey: savedDraft?.imageApiKey,
+      textApiKey: savedDraft?.textApiKey,
       baseUrl: savedDraft?.baseUrl ?? DEFAULT_FAL_BASE_URL,
       model: savedDraft?.model ?? DEFAULT_FAL_MODEL,
       imageGenerationModel: savedDraft?.imageGenerationModel ?? profile.imageGenerationModel,
@@ -504,6 +515,8 @@ export function switchApiProfileProvider(profile: ApiProfile, provider: ApiProvi
       ...profile,
       provider: customProvider.id,
       usage: undefined,
+      imageApiKey: savedDraft?.imageApiKey,
+      textApiKey: savedDraft?.textApiKey,
       baseUrl: savedDraft?.baseUrl ?? (shouldUseOpenAIDefaults ? DEFAULT_BASE_URL : profile.baseUrl || DEFAULT_BASE_URL),
       model: savedDraft?.model ?? (shouldUseOpenAIDefaults ? DEFAULT_IMAGES_MODEL : profile.model || DEFAULT_IMAGES_MODEL),
       imageGenerationModel: savedDraft?.imageGenerationModel ?? profile.imageGenerationModel,
@@ -522,7 +535,7 @@ export function switchApiProfileProvider(profile: ApiProfile, provider: ApiProvi
   const nextApiMode = savedDraft?.apiMode ?? profile.apiMode
   const nextStreamImages = savedDraft?.streamImages ?? (profile.provider === 'openai'
     ? profile.streamImages
-    : getDefaultStreamImages(provider, nextApiMode))
+    : getDefaultStreamImages(provider))
   const nextStreamPartialImages = savedDraft?.streamPartialImages ?? (profile.provider === 'openai'
     ? profile.streamPartialImages
     : DEFAULT_STREAM_PARTIAL_IMAGES)
@@ -530,6 +543,8 @@ export function switchApiProfileProvider(profile: ApiProfile, provider: ApiProvi
   return {
     ...profile,
     provider,
+    imageApiKey: savedDraft?.imageApiKey ?? (profile.provider === provider ? profile.imageApiKey : undefined),
+    textApiKey: savedDraft?.textApiKey ?? (profile.provider === provider ? profile.textApiKey : undefined),
     usage: provider === 'openai' ? savedDraft?.usage ?? (profile.provider === 'openai' ? profile.usage : undefined) : undefined,
     baseUrl: savedDraft?.baseUrl ?? DEFAULT_BASE_URL,
     model: savedDraft?.model ?? DEFAULT_IMAGES_MODEL,
@@ -569,6 +584,8 @@ function normalizeProviderDraft(
     baseUrl: provider === 'fal'
       ? baseUrl?.trim().replace(/\/+$/, '') || DEFAULT_FAL_BASE_URL
       : baseUrl,
+    imageApiKey: typeof input.imageApiKey === 'string' ? input.imageApiKey.trim() || undefined : undefined,
+    textApiKey: typeof input.textApiKey === 'string' ? input.textApiKey.trim() || undefined : undefined,
     model,
     imageGenerationModel,
     apiMode,
@@ -634,10 +651,13 @@ export function normalizeApiProfile(
     provider,
     baseUrl: provider === 'fal' ? rawBaseUrl.trim().replace(/\/+$/, '') : rawBaseUrl,
     apiKey: typeof record.apiKey === 'string' ? record.apiKey : defaults.apiKey,
+    imageApiKey: typeof record.imageApiKey === 'string' ? record.imageApiKey.trim() || undefined : defaults.imageApiKey,
+    textApiKey: typeof record.textApiKey === 'string' ? record.textApiKey.trim() || undefined : defaults.textApiKey,
     model: typeof record.model === 'string' && record.model.trim() ? record.model : defaults.model,
     imageGenerationModel: typeof record.imageGenerationModel === 'string'
       ? record.imageGenerationModel.trim()
       : '',
+    agentToolFormat: provider === 'openai' && record.agentToolFormat === 'json' ? 'json' : undefined,
     timeout: typeof record.timeout === 'number' && Number.isFinite(record.timeout) ? record.timeout : defaults.timeout,
     apiMode,
     reasoningEffort: normalizeReasoningEffort(record.reasoningEffort, defaults.reasoningEffort),
@@ -766,10 +786,12 @@ export function normalizeSettings(input: Partial<AppSettings> | unknown): AppSet
     ? record.activeProfileId
     : profiles[0].id
   const active = profiles.find((p) => p.id === activeProfileId) ?? profiles[0]
-  const agentApiConfigMode = active.usage
+  const requestedAgentMode = active.usage
     ? active.usage.agent?.mode ?? 'hybrid'
     : normalizeAgentApiConfigMode(record.agentApiConfigMode)
   const firstAgentTextProfile = profiles.find(isAgentTextApiProfile)
+  const agentToolProfile = active.usage ? active : profiles.find((profile) => profile.id === record.agentTextProfileId) ?? firstAgentTextProfile
+  const agentApiConfigMode = requestedAgentMode === 'native' && agentToolProfile?.agentToolFormat === 'json' ? 'hybrid' : requestedAgentMode
   const agentTextProfileId = active.usage && active.provider === 'openai'
     ? active.id
     : typeof record.agentTextProfileId === 'string' && profiles.some((p) => p.id === record.agentTextProfileId && isAgentTextApiProfile(p))
@@ -821,6 +843,7 @@ export function getAgentTextApiProfile(settings: Partial<AppSettings> | unknown)
     if (active.provider !== 'openai' || normalized.agentApiConfigMode === 'off') return null
     return {
       ...active,
+      apiKey: getApiProfileKey(active, 'text'),
       usage: undefined,
       apiMode: 'responses',
       model: getServiceTextModel(active),
@@ -830,10 +853,10 @@ export function getAgentTextApiProfile(settings: Partial<AppSettings> | unknown)
   const selected = normalized.profiles.find((profile) => profile.id === normalized.agentTextProfileId)
   if (normalized.agentApiConfigMode === 'off') {
     const profile = getActiveApiProfile(settings)
-    return profile.provider === 'openai' && profile.apiMode === 'responses' ? profile : null
+    return profile.provider === 'openai' && profile.apiMode === 'responses' ? { ...profile, apiKey: getApiProfileKey(profile, 'text') } : null
   }
   return selected && isAgentTextApiProfile(selected)
-    ? (selected.usage ? { ...selected, usage: undefined, apiMode: 'responses', model: getServiceTextModel(selected), imageGenerationModel: getServiceImageModel(selected, 'agent') } : selected)
+    ? (selected.usage ? { ...selected, apiKey: getApiProfileKey(selected, 'text'), usage: undefined, apiMode: 'responses', model: getServiceTextModel(selected), imageGenerationModel: getServiceImageModel(selected, 'agent') } : { ...selected, apiKey: getApiProfileKey(selected, 'text') })
     : null
 }
 
@@ -844,11 +867,11 @@ export function getAgentImageApiProfile(settings: Partial<AppSettings> | unknown
     if (active.provider !== 'openai' || normalized.agentApiConfigMode === 'off') return null
     if (normalized.agentApiConfigMode !== 'hybrid') return getAgentTextApiProfile(settings)
     const model = getServiceImageModel(active, 'agent')
-    return { ...active, usage: undefined, apiMode: 'images', model, imageGenerationModel: model }
+    return { ...active, apiKey: getApiProfileKey(active, 'image'), usage: undefined, apiMode: 'images', model, imageGenerationModel: model }
   }
   if (normalized.agentApiConfigMode !== 'hybrid') return getAgentTextApiProfile(normalized)
   const selected = normalized.profiles.find((profile) => profile.id === normalized.agentImageProfileId)
-  return selected?.usage ? resolveServiceGalleryProfile(selected) : selected ?? null
+  return selected?.usage ? resolveServiceGalleryProfile(selected) : selected ? { ...selected, apiKey: getApiProfileKey(selected, 'image') } : null
 }
 
 export function getCustomProviderDefinition(settings: Partial<AppSettings> | unknown, provider: ApiProvider): CustomProviderDefinition | null {
@@ -996,13 +1019,15 @@ export function getActiveApiProfile(settings: Partial<AppSettings> | unknown): A
 /** 返回当前总配置的画廊视图。连接信息仍来自同一个 Profile，画廊模型/协议只来自 usage.gallery。 */
 export function getGalleryApiProfile(settings: Partial<AppSettings> | unknown): ApiProfile {
   const profile = getActiveApiProfile(settings)
-  return profile.usage ? resolveServiceGalleryProfile(profile) : profile
+  return profile.usage ? resolveServiceGalleryProfile(profile) : { ...profile, apiKey: getApiProfileKey(profile, 'image') }
 }
 
 function hasSameServiceConnection(left: ApiProfile, right: ApiProfile): boolean {
   return left.provider === right.provider
     && left.baseUrl.trim().replace(/\/+$/, '').toLowerCase() === right.baseUrl.trim().replace(/\/+$/, '').toLowerCase()
     && left.apiKey.trim() === right.apiKey.trim()
+    && (left.imageApiKey || '') === (right.imageApiKey || '')
+    && (left.textApiKey || '') === (right.textApiKey || '')
     && left.apiProxy === right.apiProxy
 }
 
@@ -1063,11 +1088,14 @@ export function validateApiProfile(profile: ApiProfile): string | null {
 }
 
 function isDefaultOpenAIProfile(profile: ApiProfile): boolean {
+  // 旧版默认关闭流式，新版默认开启，空白默认配置不按这个开关区分。
   return profile.id === DEFAULT_OPENAI_PROFILE_ID &&
     profile.name === '默认' &&
     profile.provider === 'openai' &&
     profile.baseUrl === DEFAULT_BASE_URL &&
     profile.apiKey === '' &&
+    !profile.imageApiKey &&
+    !profile.textApiKey &&
     profile.model === DEFAULT_IMAGES_MODEL &&
     profile.imageGenerationModel === DEFAULT_IMAGES_MODEL &&
     profile.timeout === DEFAULT_API_TIMEOUT &&
@@ -1075,7 +1103,6 @@ function isDefaultOpenAIProfile(profile: ApiProfile): boolean {
     profile.reasoningEffort === undefined &&
     profile.codexCli === false &&
     profile.apiProxy === DEFAULT_OPENAI_API_PROXY &&
-    profile.streamImages === false &&
     profile.streamPartialImages === DEFAULT_STREAM_PARTIAL_IMAGES &&
     profile.transparentBackgroundMethod === 'api'
 }
@@ -1120,6 +1147,8 @@ function getApiProfileDedupKey(profile: ApiProfile): string {
     profile.provider,
     profile.baseUrl.trim().toLowerCase(),
     profile.apiKey.trim(),
+    profile.imageApiKey || '',
+    profile.textApiKey || '',
     profile.model.trim(),
     profile.imageGenerationModel?.trim(),
     profile.apiMode,
@@ -1187,7 +1216,7 @@ export function findEquivalentApiProfile(
   const exact = normalized.profiles.find((item) => getApiProfileDedupKey(item) === dedupKey)
   if (exact) return exact
 
-  if (profile.apiKey.trim()) return null
+  if (profile.apiKey.trim() || profile.imageApiKey || profile.textApiKey) return null
   const connectionKey = getApiProfileConnectionKey(profile)
   return normalized.profiles.find((item) => getApiProfileConnectionKey(item) === connectionKey) ?? null
 }
@@ -1263,6 +1292,7 @@ const PRESET_PROFILE_DEPLOYMENT_KEYS = [
   'baseUrl',
   'model',
   'imageGenerationModel',
+  'agentToolFormat',
   'timeout',
   'apiMode',
   'reasoningEffort',
@@ -1397,8 +1427,8 @@ export function mergePresetImportedSettings(
       ? mergePresetProfileSnapshot(previous, normalizedProfile, fields)
       : normalizedProfile
     if (!matched) return importedProfile
-    if (options.lockPresetParams) return { ...importedProfile, apiKey: matched.apiKey }
-    if (!previous) return { ...matched, usage: matched.usage ?? importedProfile.usage, baseUrl: importedProfile.baseUrl, isDefault: importedProfile.isDefault }
+    if (options.lockPresetParams) return { ...importedProfile, apiKey: matched.apiKey, imageApiKey: matched.imageApiKey, textApiKey: matched.textApiKey }
+    if (!previous) return { ...matched, agentToolFormat: importedProfile.agentToolFormat ?? matched.agentToolFormat, usage: matched.usage ?? importedProfile.usage, baseUrl: importedProfile.baseUrl, isDefault: importedProfile.isDefault }
 
     const changed: Partial<ApiProfile> = {}
     for (const key of PRESET_PROFILE_DEPLOYMENT_KEYS) {
@@ -1478,7 +1508,7 @@ export const DEFAULT_SETTINGS: AppSettings = normalizeSettings({
   apiMode: DEFAULT_API_URL_PATCH?.apiMode ?? 'images',
   codexCli: DEFAULT_API_URL_PATCH?.codexCli ?? false,
   apiProxy: DEFAULT_OPENAI_API_PROXY,
-  streamImages: DEFAULT_API_URL_PATCH?.streamImages ?? getDefaultStreamImages('openai', DEFAULT_API_URL_PATCH?.apiMode ?? 'images'),
+  streamImages: DEFAULT_API_URL_PATCH?.streamImages ?? getDefaultStreamImages('openai'),
   streamPartialImages: DEFAULT_API_URL_PATCH?.streamPartialImages ?? DEFAULT_STREAM_PARTIAL_IMAGES,
   customProviders: [],
   clearInputAfterSubmit: false,

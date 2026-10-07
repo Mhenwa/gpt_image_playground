@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_PARAMS, type ApiProfile, type AppSettings } from '../types'
 import { callImageApi } from './api'
 import { callAgentConversationTitleApi, callAgentResponsesApi } from './agentApi'
+import { createRequestSettingsForProfile } from './requestSettings'
 import {
   createDefaultOpenAIProfile,
   DEFAULT_SETTINGS,
@@ -75,6 +76,23 @@ describe('unified service request contract', () => {
   afterEach(() => {
     vi.restoreAllMocks()
     vi.unstubAllEnvs()
+  })
+
+  it('sends separate Authorization headers for conversation, title and image requests', async () => {
+    const profile = createService({ apiKey: '', imageApiKey: 'image-secret', textApiKey: 'text-secret' })
+    const settings = normalizeSettings(createSettings(profile))
+    const textProfile = getAgentTextApiProfile(settings)!
+    const imageProfile = getAgentImageApiProfile(settings)!
+    const fetchMock = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(jsonResponse({ output: [{ type: 'message', content: [{ type: 'output_text', text: 'Hello' }] }] }))
+      .mockResolvedValueOnce(jsonResponse({ output: [{ type: 'message', content: [{ type: 'output_text', text: '<title>Title</title>' }] }] }))
+      .mockResolvedValueOnce(jsonResponse({ data: [{ b64_json: 'aW1hZ2U=' }] }))
+    await callAgentResponsesApi({ settings, profile: textProfile, imageProfile, params: DEFAULT_PARAMS, input: 'Hello' })
+    await callAgentConversationTitleApi({ settings, profile: textProfile, prompt: 'Hello' })
+    await callImageApi({ settings: createRequestSettingsForProfile(settings, imageProfile), prompt: 'A cat', params: DEFAULT_PARAMS, inputImageDataUrls: [] })
+
+    expect(fetchMock.mock.calls.map(([, init]) => new Headers(init?.headers).get('Authorization'))).toEqual(['Bearer text-secret', 'Bearer text-secret', 'Bearer image-secret'])
+    expect(settings.profiles[0]).toMatchObject({ apiKey: '', imageApiKey: 'image-secret', textApiKey: 'text-secret' })
   })
 
   it('uses the gallery-selected Images endpoint and model despite stale legacy fields', async () => {

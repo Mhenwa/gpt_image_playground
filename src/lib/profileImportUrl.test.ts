@@ -4,6 +4,22 @@ import { createCustomProfileImportUrl } from './profileImportUrl'
 import { buildSettingsFromUrlParams } from './urlSettings'
 
 describe('createCustomProfileImportUrl', () => {
+  it.each([false, true])('shares purpose keys only when including credentials (%s)', (includeApiKey) => {
+    const profile = createDefaultOpenAIProfile({
+      apiKey: 'shared-secret', imageApiKey: 'image-secret', textApiKey: 'text-secret',
+      providerDrafts: { openai: { imageApiKey: 'draft-image-secret', textApiKey: 'draft-text-secret' } },
+    })
+    const url = new URL(createCustomProfileImportUrl('https://playground.example.com', profile, undefined, {
+      includeApiKey, useNewApiAddress: false, useNewApiKey: false, useNewApiModel: false,
+    }))
+    const data = JSON.parse(url.searchParams.get('settings')!).profiles[0]
+
+    expect(data.apiKey).toBe(includeApiKey ? 'shared-secret' : '')
+    expect(data.imageApiKey).toBe(includeApiKey ? 'image-secret' : undefined)
+    expect(data.textApiKey).toBe(includeApiKey ? 'text-secret' : undefined)
+    expect(data.providerDrafts).toBeUndefined()
+    if (!includeApiKey) expect(url.toString()).not.toContain('secret')
+  })
   it('omits unused providers from built-in profile links and imports them normally', () => {
     const profile = createDefaultOpenAIProfile({ id: 'built-in', apiKey: 'key' })
     const url = new URL(createCustomProfileImportUrl('https://playground.example.com', profile, undefined, {

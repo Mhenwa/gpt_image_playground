@@ -6,6 +6,16 @@ afterEach(() => {
 })
 
 describe('preset config policy', () => {
+  it('preserves all user credentials when enforcing locked preset parameters', async () => {
+    vi.stubEnv('VITE_LOCK_PRESET_CONFIG_PARAMS', 'true')
+    const { createDefaultOpenAIProfile, normalizeSettings } = await import('./apiProfiles')
+    const policy = await import('./presetConfig')
+    const source = createDefaultOpenAIProfile({ id: 'split-preset', model: 'preset-model' })
+    policy.setPresetConfig({ customProviders: [], profiles: [source] })
+    const current = normalizeSettings({ profiles: [{ ...source, model: 'local-model', apiKey: 'common', imageApiKey: 'image', textApiKey: 'text' }] })
+
+    expect(policy.enforcePresetConfigPolicy(current).profiles[0]).toMatchObject({ model: 'preset-model', apiKey: 'common', imageApiKey: 'image', textApiKey: 'text' })
+  })
   it('exposes every current preset profile in preset-only mode', async () => {
     vi.stubEnv('VITE_SHOW_PRESET_CONFIG_ONLY', 'true')
     const { createDefaultFalProfile, createDefaultOpenAIProfile } = await import('./apiProfiles')

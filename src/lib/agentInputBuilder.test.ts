@@ -383,8 +383,8 @@ describe('agent input builder', () => {
           text: [
             '[System] The app has saved your generated outputs and is continuing the same Agent turn.',
             'The following image ref ids are now available for you to reference in subsequent image_generation prompts: <ref id="round-2-image-1" />, <ref id="round-2-image-2" />, <ref id="round-2-image-3" />',
-            'Continue generating. Do NOT repeat what you already said in earlier responses.',
-            'If you still need another round after this (e.g. more dependent images), call continue_generation.',
+            'Review the tool results against the user\'s original request. If the request is complete, give a brief final reply without calling any tools. Do NOT repeat earlier responses or regenerate completed images.',
+            'Only generate more images when the original request still has unfinished work. Use continue_generation only alongside a prerequisite image tool when a requested later image depends on its result, never on its own.',
             'Tool-call budget: 1/3 used.',
           ].join('\n'),
         }],

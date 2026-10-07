@@ -2,6 +2,7 @@ export interface ReadJsonServerSentEventsOptions {
   signals?: Array<AbortSignal | undefined>
   formatErrorMessage?: (message: string) => string
   getEventErrorMessage?: (event: Record<string, unknown>) => string | null
+  onEventData?: (data: string, complete: boolean) => void | Promise<void>
 }
 
 export function isEventStreamResponse(response: Response): boolean {
@@ -49,6 +50,7 @@ export async function readJsonServerSentEvents(
     if (block.split(/\r?\n/).some((line) => line.startsWith('data:'))) hasDataLine = true
     const data = parseServerSentEventBlock(block)
     if (!data) return
+    await options.onEventData?.(data, true)
 
     let event: unknown
     try {
@@ -82,6 +84,8 @@ export async function readJsonServerSentEvents(
         await processBlock(block)
         separatorIndex = buffer.search(/\r?\n\r?\n/)
       }
+      const partialData = parseServerSentEventBlock(buffer)
+      if (partialData) await options.onEventData?.(partialData, false)
     }
 
     buffer += decoder.decode()
@@ -93,5 +97,6 @@ export async function readJsonServerSentEvents(
     }
   } finally {
     for (const signal of signals) signal?.removeEventListener('abort', cancelReader)
+    reader.releaseLock()
   }
 }

@@ -535,6 +535,153 @@ describe('callImageApi', () => {
     expect(result.rawImageUrls).toEqual([imageUrl])
   })
 
+  it('previews a base64 JSON image before the response body finishes downloading', async () => {
+    const imageBase64 = 'A'.repeat(32 * 1024)
+    const firstChunk = `{"data":[{"b64_json":"${imageBase64.slice(0, 20 * 1024)}`
+    const secondChunk = `${imageBase64.slice(20 * 1024)}"}]}`
+    let releaseBody!: () => void
+    const bodyReady = new Promise<void>((resolve) => {
+      releaseBody = resolve
+    })
+    const encoder = new TextEncoder()
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode(firstChunk))
+        void bodyReady.then(() => {
+          controller.enqueue(encoder.encode(secondChunk))
+          controller.close()
+        })
+      },
+    })
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(body, {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    }))
+    const partials: Array<{ image: string; previewOnly?: boolean }> = []
+    let completed = false
+    const resultPromise = callImageApi({
+      settings: {
+        ...DEFAULT_SETTINGS,
+        apiKey: 'test-key',
+        streamImages: true,
+        profiles: DEFAULT_SETTINGS.profiles.map((profile) => ({
+          ...profile,
+          apiKey: 'test-key',
+          streamImages: true,
+        })),
+      },
+      prompt: 'prompt',
+      params: { ...DEFAULT_PARAMS },
+      inputImageDataUrls: [],
+      onPartialImage: (partial) => {
+        partials.push(partial)
+      },
+    })
+    void resultPromise.then(() => {
+      completed = true
+    })
+
+    await vi.waitFor(() => expect(partials.length).toBeGreaterThan(0))
+    expect(partials[0].previewOnly).toBe(true)
+    expect(completed).toBe(false)
+
+    releaseBody()
+    const result = await resultPromise
+    expect(result.images).toEqual([`data:image/png;base64,${imageBase64}`])
+  })
+
+  it.each(['images', 'responses'] as const)('previews an unfinished %s SSE image event before its JSON closes', async (apiMode) => {
+    const imageBase64 = 'iVBORw0KGgo' + 'A'.repeat(32 * 1024 - 11)
+    const prefix = apiMode === 'images'
+      ? 'data: {"type":"image_generation.completed","b64_json":"'
+      : 'data: {"type":"response.completed","response":{"output":[{"id":"img-1","type":"image_generation_call","result":"'
+    const suffix = apiMode === 'images' ? '"}\n\n' : '"}]}}\n\n'
+    let releaseBody!: () => void
+    const bodyReady = new Promise<void>((resolve) => {
+      releaseBody = resolve
+    })
+    const encoder = new TextEncoder()
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode(prefix + imageBase64.slice(0, 20 * 1024)))
+        void bodyReady.then(() => {
+          controller.enqueue(encoder.encode(imageBase64.slice(20 * 1024) + suffix + 'data: [DONE]\n\n'))
+          controller.close()
+        })
+      },
+    })
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(body, {
+      headers: { 'Content-Type': 'text/event-stream' },
+    }))
+    const onPartialImage = vi.fn()
+    let completed = false
+    const reading = callImageApi({
+      settings: {
+        ...DEFAULT_SETTINGS,
+        apiMode,
+        apiKey: 'test-key',
+        streamImages: true,
+        profiles: DEFAULT_SETTINGS.profiles.map((profile) => ({ ...profile, apiMode, streamImages: true })),
+      },
+      prompt: 'prompt',
+      params: { ...DEFAULT_PARAMS },
+      inputImageDataUrls: [],
+      onPartialImage,
+    })
+    void reading.then(() => {
+      completed = true
+    })
+
+    await vi.waitFor(() => expect(onPartialImage).toHaveBeenCalled())
+    expect(onPartialImage.mock.calls[0][0]).toMatchObject({ previewOnly: true })
+    expect(onPartialImage.mock.calls[0][0].image).toBe(`data:image/png;base64,${imageBase64.slice(0, 20 * 1024)}`)
+    expect(completed).toBe(false)
+    releaseBody()
+    expect((await reading).images).toEqual([`data:image/png;base64,${imageBase64}`])
+  })
+
+  it('previews URL image bytes during a single download and keeps only the complete final result', async () => {
+    const imageUrl = 'https://example.com/slow.png'
+    let releaseBody!: () => void
+    const bodyReady = new Promise<void>((resolve) => {
+      releaseBody = resolve
+    })
+    const bytes = new Uint8Array(32 * 1024).fill(42)
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(bytes.slice(0, 16 * 1024))
+        void bodyReady.then(() => {
+          controller.enqueue(bytes.slice(16 * 1024))
+          controller.close()
+        })
+      },
+    })
+    const fetchMock = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response(JSON.stringify({ data: [{ url: imageUrl }] }), {
+        headers: { 'Content-Type': 'application/json' },
+      }))
+      .mockResolvedValueOnce(new Response(body, {
+        headers: { 'Content-Type': 'image/png' },
+      }))
+    const onPartialImage = vi.fn()
+    const reading = callImageApi({
+      settings: { ...DEFAULT_SETTINGS, apiKey: 'test-key' },
+      prompt: 'prompt',
+      params: { ...DEFAULT_PARAMS },
+      inputImageDataUrls: [],
+      onPartialImage,
+    })
+
+    await vi.waitFor(() => expect(onPartialImage).toHaveBeenCalled())
+    expect(onPartialImage.mock.calls[0][0]).toMatchObject({ previewOnly: true, requestIndex: 0 })
+    expect(onPartialImage.mock.calls[0][0].image).toMatch(/^data:image\/png;base64,/)
+    releaseBody()
+    const result = await reading
+    expect(fetchMock.mock.calls.filter(([url]) => url === imageUrl)).toHaveLength(1)
+    expect(atob(result.images[0].split(',')[1])).toHaveLength(bytes.length)
+    expect(result.rawImageUrls).toEqual([imageUrl])
+  })
+
   it('suggests disabling streaming when a streaming request fails', async () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('invalid character \':\' looking for beginning of value', {
       status: 400,

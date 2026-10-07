@@ -3,6 +3,7 @@ import { useStore, reuseConfig, editOutputs, removeTask, showCodexCliPrompt, get
 import { useCloseOnEscape } from '../hooks/useCloseOnEscape'
 import { usePreventBackgroundScroll } from '../hooks/usePreventBackgroundScroll'
 import { useTooltip } from '../hooks/useTooltip'
+import { useDecodedImagePreview } from '../hooks/useDecodedImagePreview'
 import { ensureImageCached, getCachedImage } from '../lib/imageCache'
 import { formatImageRatio } from '../lib/size'
 import { ActualValueBadge, DetailParamValue } from '../lib/paramDisplay'
@@ -39,7 +40,6 @@ export default function DetailModal() {
   const [now, setNow] = useState(Date.now())
   const [showRawUrlsModal, setShowRawUrlsModal] = useState(false)
   const [showRawResponseModal, setShowRawResponseModal] = useState(false)
-  const [streamPreviewLoaded, setStreamPreviewLoaded] = useState(false)
   const modalRef = useRef<HTMLDivElement>(null)
   const rawUrlsModalRef = useRef<HTMLDivElement>(null)
   const rawResponseModalRef = useRef<HTMLDivElement>(null)
@@ -84,10 +84,7 @@ export default function DetailModal() {
     }))
   }, [task?.params.n, task?.status, streamPreviewSlots, streamPreviewSrc])
   const activeStreamPreviewSrc = streamPreviewItems[imageIndex]?.src || ''
-
-  useEffect(() => {
-    setStreamPreviewLoaded(false)
-  }, [activeStreamPreviewSrc, detailTaskId, imageIndex])
+  const decodedStreamPreviewSrc = useDecodedImagePreview(activeStreamPreviewSrc, `${detailTaskId ?? ''}:${imageIndex}`)
 
   useEffect(() => {
     const count = task?.status === 'running'
@@ -266,7 +263,6 @@ export default function DetailModal() {
   const isCustomReconnecting = task.status === 'error' && task.customRecoverable
   const rawImageUrls = task.rawImageUrls ?? []
   const streamPreviewLen = streamPreviewItems.length
-  const currentStreamPreviewSrc = activeStreamPreviewSrc
   const streamPartialImageIds = task.streamPartialImageIds ?? []
   const supportsTransparentOutput = task.params.output_format === 'png' || task.params.output_format === 'webp'
   const transparentOutputText = task.transparentOutput || task.params.transparent_output ? 'true' : 'false'
@@ -651,22 +647,20 @@ export default function DetailModal() {
               </div>
               {task.status === 'running' && streamPreviewLen > 0 && (
                 <>
-                  {currentStreamPreviewSrc ? (
+                  {decodedStreamPreviewSrc ? (
                     <img
-                      src={currentStreamPreviewSrc}
-                      className={`max-w-[calc(100%-2rem)] max-h-[calc(100%-2rem)] object-contain ${streamPreviewLoaded ? '' : 'hidden'}`}
+                      src={decodedStreamPreviewSrc}
+                      className="absolute inset-0 h-full w-full p-4 object-contain"
                       alt=""
-                      onLoad={() => setStreamPreviewLoaded(true)}
-                      onError={() => setStreamPreviewLoaded(false)}
                     />
                   ) : null}
-                  {(!currentStreamPreviewSrc || !streamPreviewLoaded) && (
+                  {!decodedStreamPreviewSrc && (
                     <svg className="w-10 h-10 text-blue-400 animate-spin" fill="none" viewBox="0 0 24 24">
                       <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
                       <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
                     </svg>
                   )}
-                  {streamPreviewLoaded && (
+                  {decodedStreamPreviewSrc && (
                     <span className="absolute top-4 right-4 flex items-center gap-1 rounded bg-blue-500 px-2 py-0.5 text-xs font-medium text-white backdrop-blur-sm">
                       流式预览
                     </span>

@@ -184,8 +184,8 @@ export async function buildAgentContinuationInput(options: BuildAgentContinuatio
     lines.push(`The following image ref ids are now available for you to reference in subsequent image_generation prompts: ${newImageRefs.join(', ')}`)
   }
   lines.push(
-    'Continue generating. Do NOT repeat what you already said in earlier responses.',
-    'If you still need another round after this (e.g. more dependent images), call continue_generation.',
+    'Review the tool results against the user\'s original request. If the request is complete, give a brief final reply without calling any tools. Do NOT repeat earlier responses or regenerate completed images.',
+    'Only generate more images when the original request still has unfinished work. Use continue_generation only alongside a prerequisite image tool when a requested later image depends on its result, never on its own.',
     `Tool-call budget: ${options.toolCallsUsed}/${options.maxToolCalls} used.`,
   )
   input.push({

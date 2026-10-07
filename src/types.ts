@@ -90,8 +90,13 @@ export interface ApiProfile {
   provider: ApiProvider
   baseUrl: string
   apiKey: string
+  /** 用途密钥为空时回退到共用 apiKey。 */
+  imageApiKey?: string
+  textApiKey?: string
   model: string
   imageGenerationModel?: string
+  /** 不支持函数工具的对话接口，使用受校验的 JSON 计划驱动图片工具。 */
+  agentToolFormat?: 'json'
   timeout: number
   apiMode: ApiMode
   reasoningEffort?: ReasoningEffort
@@ -101,7 +106,7 @@ export interface ApiProfile {
   streamImages?: boolean
   streamPartialImages?: number
   transparentBackgroundMethod: 'api' | 'local'
-  providerDrafts?: Partial<Record<ApiProvider, Partial<Pick<ApiProfile, 'baseUrl' | 'model' | 'imageGenerationModel' | 'apiMode' | 'reasoningEffort' | 'codexCli' | 'apiProxy' | 'responseFormatB64Json' | 'streamImages' | 'streamPartialImages' | 'transparentBackgroundMethod' | 'usage'>>>>
+  providerDrafts?: Partial<Record<ApiProvider, Partial<Pick<ApiProfile, 'baseUrl' | 'imageApiKey' | 'textApiKey' | 'model' | 'imageGenerationModel' | 'apiMode' | 'reasoningEffort' | 'codexCli' | 'apiProxy' | 'responseFormatB64Json' | 'streamImages' | 'streamPartialImages' | 'transparentBackgroundMethod' | 'usage'>>>>
   /** 新版总配置：全局连接字段在 Profile 顶层，以下字段仅保存用途级偏好。 */
   usage?: ApiProfileUsage
 }

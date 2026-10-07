@@ -100,7 +100,13 @@ function readFalImageSize(value: unknown): Partial<TaskParams> | undefined {
   return { size: `${Math.round(width)}x${Math.round(height)}` }
 }
 
-async function parseFalImageResults(payload: FalApiResponse, fallbackMime: string, customBaseUrlLabel: string | null, signal?: AbortSignal): Promise<Array<{
+async function parseFalImageResults(
+  payload: FalApiResponse,
+  fallbackMime: string,
+  customBaseUrlLabel: string | null,
+  signal?: AbortSignal,
+  onPartialImage?: CallApiOptions['onPartialImage'],
+): Promise<Array<{
   image: string
   actualParams?: Partial<TaskParams>
   rawImageUrl?: string
@@ -113,12 +119,14 @@ async function parseFalImageResults(payload: FalApiResponse, fallbackMime: strin
   const results: Array<{ image: string; actualParams?: Partial<TaskParams>; rawImageUrl?: string }> = []
   const rawImageUrls: string[] = []
   try {
-    for (const candidate of candidates) {
+    for (let index = 0; index < candidates.length; index++) {
+      const candidate = candidates[index]
       const value = readFalImageValue(candidate, fallbackMime)
       if (!value) continue
       if (isHttpUrl(value)) rawImageUrls.push(value)
       results.push({
-        image: isHttpUrl(value) ? await fetchImageUrlAsDataUrl(value, fallbackMime, signal) : value,
+        image: isHttpUrl(value) ? await fetchImageUrlAsDataUrl(value, fallbackMime, signal,
+          onPartialImage ? (partial) => onPartialImage({ ...partial, requestIndex: index }) : undefined) : value,
         actualParams: readFalImageSize(candidate),
         rawImageUrl: isHttpUrl(value) ? value : undefined,
       })
@@ -144,9 +152,15 @@ async function parseFalImageResults(payload: FalApiResponse, fallbackMime: strin
   return results
 }
 
-async function parseFalResult(payload: FalApiResponse, params: TaskParams, customBaseUrlLabel: string | null, signal?: AbortSignal): Promise<CallApiResult> {
+async function parseFalResult(
+  payload: FalApiResponse,
+  params: TaskParams,
+  customBaseUrlLabel: string | null,
+  signal?: AbortSignal,
+  onPartialImage?: CallApiOptions['onPartialImage'],
+): Promise<CallApiResult> {
   const mime = MIME_MAP[params.output_format] || 'image/png'
-  const imageResults = await parseFalImageResults(payload, mime, customBaseUrlLabel, signal)
+  const imageResults = await parseFalImageResults(payload, mime, customBaseUrlLabel, signal, onPartialImage)
   const actualParams = mergeActualParams(imageResults[0]?.actualParams)
   const rawImageUrls = imageResults.map((r) => r.rawImageUrl).filter((u): u is string => Boolean(u))
   return {
@@ -227,7 +241,7 @@ export async function callFalAiImageApi(opts: CallApiOptions, profile: ApiProfil
     })
     const payload = result.data as FalApiResponse
     opts.onFalRequestEnqueued?.({ requestId: result.requestId, endpoint })
-    return parseFalResult(payload, opts.params, getFalCustomBaseUrlLabel(profile))
+    return parseFalResult(payload, opts.params, getFalCustomBaseUrlLabel(profile), undefined, opts.onPartialImage)
   } catch (err) {
     const falMessage = getFalErrorMessage(err)
     if (falMessage) throw new Error(falMessage)

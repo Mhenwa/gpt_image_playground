@@ -183,6 +183,38 @@ describe('unified service submission', () => {
     expect(useStore.getState().tasks).toEqual([])
   })
 
+  it('uses separate credentials for a mixed-mode conversation and its image tool without requiring a common key', async () => {
+    const split = { ...profile, apiKey: '', imageApiKey: 'image-test-key', textApiKey: 'text-test-key' }
+    useStore.setState({ settings: normalizeSettings({ profiles: [split], activeProfileId: split.id }) })
+    vi.mocked(callAgentResponsesApi)
+      .mockResolvedValueOnce({ text: '', images: [], outputItems: [{ type: 'function_call', name: 'generate_image', call_id: 'split-image', arguments: JSON.stringify({ id: 'split-output', prompt: 'A cat' }) }] })
+      .mockResolvedValue({ text: '已生成', images: [], outputItems: [] })
+
+    await submitAgentMessage()
+    await vi.waitFor(() => expect(callImageApi).toHaveBeenCalledTimes(1))
+    expect(vi.mocked(callAgentResponsesApi).mock.calls[0][0].profile.apiKey).toBe('text-test-key')
+    expect(vi.mocked(callAgentResponsesApi).mock.calls[0][0].imageProfile?.apiKey).toBe('image-test-key')
+    expect(vi.mocked(callImageApi).mock.calls[0][0].settings.apiKey).toBe('image-test-key')
+    await vi.waitFor(() => expect(useStore.getState().tasks[0]?.status).toBe('done'))
+    expect(useStore.getState().settings.profiles[0]).toMatchObject({ apiKey: '', imageApiKey: 'image-test-key', textApiKey: 'text-test-key' })
+  })
+
+  it('selects the correct credential when retrying legacy image and native Agent tasks', () => {
+    const legacy = createDefaultOpenAIProfile({ id: 'legacy-split', apiKey: '', imageApiKey: 'image-test-key', textApiKey: 'text-test-key' })
+    const settings = normalizeSettings({ profiles: [legacy], activeProfileId: legacy.id })
+    expect(getTaskApiProfile(settings, task({ apiProfileId: legacy.id, apiMode: 'images' }))?.apiKey).toBe('image-test-key')
+    expect(getTaskApiProfile(settings, task({ apiProfileId: legacy.id, apiMode: 'responses', agentConversationId: 'conversation-a' }))?.apiKey).toBe('text-test-key')
+    expect(getTaskApiProfile(settings, task({ apiProfileId: legacy.id, apiMode: 'responses' }))?.apiKey).toBe('image-test-key')
+  })
+
+  it('keeps the image credential for Responses gallery retries and the text credential for native Agent retries', () => {
+    const split = { ...profile, apiKey: '', imageApiKey: 'image-test-key', textApiKey: 'text-test-key' }
+    const settings = normalizeSettings({ profiles: [split], activeProfileId: split.id })
+    const galleryTask = task({ apiProfileId: split.id, apiMode: 'responses', apiResponsesModel: 'gallery-responses', apiModel: 'gpt-image-2' })
+    expect(getTaskApiProfile(settings, galleryTask)).toMatchObject({ apiKey: 'image-test-key', model: 'gallery-responses', imageGenerationModel: 'gpt-image-2' })
+    expect(getTaskApiProfile(settings, { ...galleryTask, agentConversationId: 'conversation-a' })?.apiKey).toBe('text-test-key')
+  })
+
   it('executes a mixed-mode image function with the Agent image model, not the Responses gallery defaults', async () => {
     vi.mocked(callAgentResponsesApi)
       .mockResolvedValueOnce({ text: '', images: [], outputItems: [{ type: 'function_call', name: 'generate_image', call_id: 'call-image', arguments: JSON.stringify({ id: 'image-one', prompt: 'A cat' }) }] })
@@ -282,6 +314,136 @@ describe('unified service submission', () => {
     expect(getTaskApiProfile(settings, historic)).toMatchObject({ apiMode: 'responses', model: 'submitted-chat', imageGenerationModel: 'submitted-image' })
     expect(getTaskApiProfile(settings, { ...historic, apiResponsesModel: undefined })).toMatchObject({ apiMode: 'responses', model: 'chat-model', imageGenerationModel: 'submitted-image' })
     expect(settings.profiles[0].usage?.agent?.mode).toBe(mode)
+  })
+})
+
+describe('JSON Agent planning lifecycle', () => {
+  const profile = createDefaultOpenAIProfile({
+    id: 'json-agent', apiKey: 'test-key', agentToolFormat: 'json', streamImages: false,
+    usage: {
+      gallery: { apiMode: 'images', model: 'image-model' },
+      agent: { mode: 'hybrid', textModel: 'chat-model', imageModel: 'image-model' },
+    },
+  })
+
+  beforeEach(async () => {
+    await clearTasks()
+    await clearImages()
+    await clearAgentConversations()
+    vi.mocked(callImageApi).mockReset().mockResolvedValue({ images: ['data:image/png;base64,1024x1024'], actualParams: {}, actualParamsList: [], revisedPrompts: [] })
+    vi.mocked(callAgentResponsesApi).mockReset()
+    useStore.setState({
+      settings: normalizeSettings({ ...DEFAULT_SETTINGS, profiles: [profile], activeProfileId: profile.id }),
+      prompt: '生成一张猫娘图片', appMode: 'agent', inputImages: [], maskDraft: null, params: { ...DEFAULT_PARAMS },
+      tasks: [], agentConversations: [agentConversation()], activeAgentConversationId: 'conversation-a',
+      agentEditingRoundId: null, reusedTaskApiProfileId: null, reusedTaskApiProfileMissing: false,
+      streamPreviews: {}, streamPreviewSlots: {}, showToast: vi.fn(),
+    })
+  })
+
+  it('publishes a completed image before the final non-streamed response and stops a continuation-only plan', async () => {
+    const response = deferred<Awaited<ReturnType<typeof callAgentResponsesApi>>>()
+    vi.mocked(callAgentResponsesApi)
+      .mockResolvedValueOnce({ text: '开始生成。', images: [], outputItems: [{ type: 'function_call', name: 'generate_image', call_id: 'image-call', arguments: JSON.stringify({ id: 'cat', prompt: 'A catgirl' }) }] })
+      .mockImplementationOnce(() => response.promise)
+
+    await submitAgentMessage()
+    await vi.waitFor(() => expect(callAgentResponsesApi).toHaveBeenCalledTimes(2))
+    const conversation = useStore.getState().agentConversations[0]
+    const completedTask = useStore.getState().tasks[0]
+    expect(conversation.rounds[0].status).toBe('running')
+    expect(completedTask.status).toBe('done')
+    expect(conversation.messages.find((message) => message.role === 'assistant')).toMatchObject({ content: '开始生成。', outputTaskIds: [completedTask.id] })
+    expect(vi.mocked(callAgentResponsesApi).mock.calls[0][0].profile.streamImages).toBe(false)
+    response.resolve({ text: '', images: [], outputItems: [{ type: 'function_call', name: 'continue_generation', call_id: 'empty-continue', arguments: JSON.stringify({ reason: '继续生成' }) }] })
+
+    await vi.waitFor(() => expect(useStore.getState().agentConversations[0].rounds[0].status).toBe('done'))
+    expect(callAgentResponsesApi).toHaveBeenCalledTimes(2)
+    expect(callImageApi).toHaveBeenCalledTimes(1)
+    const output = useStore.getState().agentConversations[0].rounds[0].responseOutput
+    expect(output?.find((item) => item.type === 'function_call_output' && item.call_id === 'empty-continue')).toMatchObject({ output: JSON.stringify({ status: 'stopped', reason: 'No image tool work in this response' }) })
+  })
+
+  it('ends a continuation-only plan without starting an image or another response', async () => {
+    vi.mocked(callAgentResponsesApi).mockResolvedValue({ text: '', images: [], outputItems: [{ type: 'function_call', name: 'continue_generation', call_id: 'continue-alone', arguments: JSON.stringify({ reason: '再来一轮' }) }] })
+
+    await submitAgentMessage()
+    await vi.waitFor(() => expect(useStore.getState().agentConversations[0].rounds[0].status).toBe('done'))
+    expect(callAgentResponsesApi).toHaveBeenCalledTimes(1)
+    expect(callImageApi).not.toHaveBeenCalled()
+    expect(useStore.getState().agentConversations[0].messages.find((message) => message.role === 'assistant')?.content).toContain('已停止自动续跑')
+  })
+
+  it('continues real dependent image work and supplies the first generated image as a reference', async () => {
+    useStore.setState({ prompt: '生成角色基础图，再生成参考基础图的场景图' })
+    vi.mocked(callAgentResponsesApi)
+      .mockResolvedValueOnce({ text: '先生成基础图。', images: [], outputItems: [
+        { type: 'function_call', name: 'generate_image', call_id: 'base-call', arguments: JSON.stringify({ id: 'base', prompt: 'A catgirl' }) },
+        { type: 'function_call', name: 'continue_generation', call_id: 'dependent-continue', arguments: JSON.stringify({ reason: '场景图依赖基础图' }) },
+      ] })
+      .mockResolvedValueOnce({ text: '再生成场景图。', images: [], outputItems: [{ type: 'function_call', name: 'generate_image', call_id: 'scene-call', arguments: JSON.stringify({ id: 'scene', prompt: '参考 <ref id="round-1-image-1" /> 的角色场景图' }) }] })
+      .mockResolvedValueOnce({ text: '两张图片已完成。', images: [], outputItems: [] })
+
+    await submitAgentMessage()
+    await vi.waitFor(() => expect(useStore.getState().agentConversations[0].rounds[0].status).toBe('done'))
+    expect(callAgentResponsesApi).toHaveBeenCalledTimes(3)
+    expect(callImageApi).toHaveBeenCalledTimes(2)
+    expect(vi.mocked(callImageApi).mock.calls[1][0].inputImageDataUrls).toEqual(['data:image/png;base64,1024x1024'])
+    expect(useStore.getState().tasks.every((item) => item.status === 'done')).toBe(true)
+    expect(useStore.getState().agentConversations[0].messages.find((message) => message.role === 'assistant')).toMatchObject({ content: '先生成基础图。\n\n再生成场景图。\n\n两张图片已完成。', outputTaskIds: expect.any(Array) })
+  })
+
+  it('counts failed planning rounds and reserves the last response for text without running more images', async () => {
+    useStore.setState({ settings: { ...useStore.getState().settings, agentMaxToolRounds: 2 } })
+    vi.mocked(callImageApi).mockRejectedValue(new Error('upstream unavailable'))
+    vi.mocked(callAgentResponsesApi).mockImplementation(async () => {
+      const idx = vi.mocked(callAgentResponsesApi).mock.calls.length
+      return { text: idx === 3 ? '生成失败，已停止重试。' : '', images: [], outputItems: [{ type: 'function_call', name: 'generate_image', call_id: `retry-${idx}`, arguments: JSON.stringify({ id: `cat-${idx}`, prompt: 'A catgirl' }) }] }
+    })
+
+    await submitAgentMessage()
+    await vi.waitFor(() => expect(useStore.getState().agentConversations[0].rounds[0].status).toBe('done'))
+    expect(callAgentResponsesApi).toHaveBeenCalledTimes(3)
+    expect(callImageApi).toHaveBeenCalledTimes(2)
+    expect(useStore.getState().tasks).toHaveLength(2)
+    expect(useStore.getState().tasks.every((item) => item.status === 'error')).toBe(true)
+    expect(JSON.stringify(vi.mocked(callAgentResponsesApi).mock.calls[2][0].input)).toContain('tool_calls: []')
+    const conversation = useStore.getState().agentConversations[0]
+    expect(conversation.messages.find((message) => message.role === 'assistant')?.content).toContain('已达到最大规划轮数（2）')
+    expect(conversation.rounds[0].responseOutput?.find((item) => item.type === 'function_call_output' && item.call_id === 'retry-3')).toMatchObject({ output: JSON.stringify({ status: 'stopped', reason: 'Image tool budget exhausted' }) })
+  })
+
+  it('allows a final text response after the image budget is exhausted', async () => {
+    useStore.setState({ settings: { ...useStore.getState().settings, agentMaxToolRounds: 1 } })
+    vi.mocked(callAgentResponsesApi)
+      .mockResolvedValueOnce({ text: '', images: [], outputItems: [{ type: 'function_call', name: 'generate_image', call_id: 'budget-image', arguments: JSON.stringify({ id: 'cat', prompt: 'A catgirl' }) }] })
+      .mockResolvedValueOnce({ text: '图片已生成，请查看。', images: [], outputItems: [] })
+
+    await submitAgentMessage()
+    await vi.waitFor(() => expect(useStore.getState().agentConversations[0].rounds[0].status).toBe('done'))
+    expect(callAgentResponsesApi).toHaveBeenCalledTimes(2)
+    expect(callImageApi).toHaveBeenCalledTimes(1)
+    expect(useStore.getState().agentConversations[0].messages.find((message) => message.role === 'assistant')?.content).toContain('图片已生成，请查看。')
+  })
+
+  it('keeps a completed image when the pending final response is cancelled and ignores late tool calls', async () => {
+    const response = deferred<Awaited<ReturnType<typeof callAgentResponsesApi>>>()
+    vi.mocked(callAgentResponsesApi)
+      .mockResolvedValueOnce({ text: '开始生成。', images: [], outputItems: [{ type: 'function_call', name: 'generate_image', call_id: 'image-before-stop', arguments: JSON.stringify({ id: 'cat', prompt: 'A catgirl' }) }] })
+      .mockImplementationOnce(() => response.promise)
+
+    await submitAgentMessage()
+    await vi.waitFor(() => expect(callAgentResponsesApi).toHaveBeenCalledTimes(2))
+    stopAgentResponse('conversation-a')
+    response.resolve({ text: '不应显示', images: [], outputItems: [{ type: 'function_call', name: 'generate_image', call_id: 'late-image', arguments: JSON.stringify({ id: 'late', prompt: 'Another catgirl' }) }] })
+    await response.promise
+    await vi.waitFor(() => expect(useStore.getState().agentConversations[0].rounds[0]).toMatchObject({ status: 'error', error: '已停止生成。' }))
+    expect(callImageApi).toHaveBeenCalledTimes(1)
+    expect(callAgentResponsesApi).toHaveBeenCalledTimes(2)
+    expect(useStore.getState().tasks).toHaveLength(1)
+    expect(useStore.getState().tasks[0].status).toBe('done')
+    expect(JSON.stringify(useStore.getState().agentConversations[0].rounds[0].responseOutput)).not.toContain('late-image')
+    expect(useStore.getState().agentConversations[0].messages.find((message) => message.role === 'assistant')?.content).not.toContain('不应显示')
   })
 })
 
@@ -4141,6 +4303,33 @@ describe('task deletion', () => {
     expect(await getAllImageIds()).toEqual([])
   })
 
+  it('keeps incomplete download previews in memory and persists only the final image', async () => {
+    const { callImageApi } = await import('./lib/api')
+    const request = deferred<Awaited<ReturnType<typeof callImageApi>>>()
+    vi.mocked(callImageApi).mockImplementationOnce((opts) => {
+      opts.onPartialImage?.({ image: 'data:image/png;base64,unfinished', partialImageIndex: 1, previewOnly: true })
+      return request.promise
+    })
+    useStore.setState({
+      settings: { ...DEFAULT_SETTINGS, apiKey: 'test-key' },
+      appMode: 'gallery',
+      prompt: 'prompt',
+      params: { ...DEFAULT_PARAMS },
+    })
+
+    await submitTask()
+    await vi.waitFor(() => expect(callImageApi).toHaveBeenCalledTimes(1))
+    const runningTask = useStore.getState().tasks[0]
+    expect(useStore.getState().streamPreviewSlots[runningTask.id]?.['1']).toContain('unfinished')
+    expect(await getAllImageIds()).toEqual([])
+
+    request.resolve({ images: ['data:image/png;base64,aW1hZ2U='] })
+    await vi.waitFor(() => expect(useStore.getState().tasks[0]?.status).toBe('done'))
+    expect(useStore.getState().tasks[0].outputImages).toHaveLength(1)
+    expect(await getAllImageIds()).toHaveLength(1)
+    expect(useStore.getState().streamPreviews[runningTask.id]).toBeUndefined()
+  })
+
   it('clears stream previews and ignores partial images arriving after deletion', async () => {
     const { callImageApi } = await import('./lib/api')
     let emitPartialImage: () => void = () => {}
@@ -4749,6 +4938,32 @@ describe('agent built-in image tool failure', () => {
     const conversation = useStore.getState().agentConversations[0]
     expect(JSON.stringify(conversation.rounds[0].responseOutput)).not.toContain('all-deleted-batch')
     expect(conversation.messages.find((message) => message.role === 'assistant')?.content).not.toContain('图像已生成')
+  })
+
+  it('uses one preview slot per native image tool and does not persist unfinished bytes', async () => {
+    const request = deferred<void>()
+    vi.mocked(callAgentResponsesApi).mockImplementationOnce(async (opts) => {
+      await opts.onImagePartialImage?.({
+        toolCallId: 'ig-preview',
+        image: 'data:image/png;base64,unfinished',
+        partialImageIndex: 1,
+        previewOnly: true,
+      })
+      await request.promise
+      throw new Error('stopped test response')
+    })
+
+    const submission = submitAgentMessage()
+    await vi.waitFor(() => expect(useStore.getState().tasks[0]?.status).toBe('running'))
+    const runningTask = useStore.getState().tasks[0]
+    await vi.waitFor(() => expect(useStore.getState().streamPreviewSlots[runningTask.id]).toEqual({
+      '0': 'data:image/png;base64,unfinished',
+    }))
+    expect(await getAllImageIds()).toEqual([])
+    request.resolve()
+    await submission
+    await vi.waitFor(() => expect(useStore.getState().tasks[0]?.status).toBe('error'))
+    expect(useStore.getState().streamPreviews[runningTask.id]).toBeUndefined()
   })
 
   it('marks a started built-in image task as error when the stream fails', async () => {
