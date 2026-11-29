@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { initStore, useStore } from './store'
 import { createDefaultOpenAIProfile, DEFAULT_SETTINGS, getActiveApiProfile, normalizeSettings } from './lib/apiProfiles'
 import { setPresetConfig } from './lib/presetConfig'
+import { createJSONStorage } from 'zustand/middleware'
+import { createNewApiEmbedStorage } from './lib/newApiEmbed'
 
 vi.mock('./store', async (importOriginal) => ({
   ...await importOriginal<typeof import('./store')>(),
@@ -56,6 +58,7 @@ describe('API Key setup on app startup', () => {
 
   afterEach(() => {
     act(() => root.unmount())
+    useStore.persist.setOptions({ storage: createJSONStorage(() => window.localStorage) })
     container.remove()
     window.localStorage.clear()
     window.history.replaceState(null, '', '/')
@@ -126,5 +129,45 @@ describe('API Key setup on app startup', () => {
 
     expect(container.querySelector('[data-onboarding]')?.getAttribute('data-onboarding')).toBe(String(expected))
     expect(useStore.getState().showSettings).toBe(expected)
+  })
+
+  it('keeps the embedded application hidden until the parent configures it and clears the in-memory Key on unmount', async () => {
+    const parent = { postMessage: vi.fn() }
+    vi.spyOn(window, 'parent', 'get').mockReturnValue(parent as unknown as Window)
+    const nonce = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
+    window.history.replaceState(null, '', `/?newapi_embed=1&parent_origin=https%3A%2F%2Fapi.mhenwa.cc&embed_nonce=${nonce}`)
+    // 本文件在独立站 URL 下提前导入了 store，因此显式模拟 iframe 启动时选用的 storage。
+    useStore.persist.setOptions({ storage: createJSONStorage(() => createNewApiEmbedStorage(true)) })
+    window.localStorage.setItem('gpt-image-playground', 'standalone-settings')
+    useStore.setState({ settings: normalizeSettings(DEFAULT_SETTINGS), showSettings: true })
+    const App = (await import('./App')).default
+
+    await act(async () => root.render(<App />))
+    expect(container.querySelector('[role="status"]')?.textContent).toContain('正在连接中转站')
+    expect(container.querySelector('[data-onboarding]')).toBeNull()
+    expect(initStore).not.toHaveBeenCalled()
+    expect(parent.postMessage).toHaveBeenCalledWith({ type: 'newapi-playground:ready', version: 1, nonce }, 'https://api.mhenwa.cc')
+
+    await act(async () => window.dispatchEvent(new MessageEvent('message', {
+      origin: 'https://api.mhenwa.cc', source: parent as unknown as Window,
+      data: { type: 'newapi-playground:configure', version: 1, nonce, apiKey: 'sk-iframe-only-test', baseUrl: 'https://api.mhenwa.cc/v1', userId: '42' },
+    })))
+    expect(initStore).toHaveBeenCalledTimes(1)
+    expect(container.querySelector('[data-onboarding]')?.getAttribute('data-onboarding')).toBe('false')
+    expect(getActiveApiProfile(useStore.getState().settings)).toMatchObject({ name: 'playgroud/GPT生图站', apiKey: 'sk-iframe-only-test', apiProxy: false })
+    expect(parent.postMessage).toHaveBeenCalledWith({ type: 'newapi-playground:configured', version: 1, nonce }, 'https://api.mhenwa.cc')
+    expect(window.localStorage.getItem('gpt-image-playground')).toBe('standalone-settings')
+    await act(async () => root.render(null))
+    expect(useStore.getState().settings.profiles.every((profile) => !profile.apiKey)).toBe(true)
+  })
+
+  it('does not load stored data or show the application for an untrusted embedded parent', async () => {
+    vi.spyOn(window, 'parent', 'get').mockReturnValue({ postMessage: vi.fn() } as unknown as Window)
+    window.history.replaceState(null, '', '/?newapi_embed=1&parent_origin=https%3A%2F%2Fevil.test&embed_nonce=aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee')
+    const App = (await import('./App')).default
+    await act(async () => root.render(<App />))
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain('允许的内嵌来源')
+    expect(container.querySelector('[data-onboarding]')).toBeNull()
+    expect(initStore).not.toHaveBeenCalled()
   })
 })

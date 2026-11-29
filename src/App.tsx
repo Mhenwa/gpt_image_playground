@@ -21,11 +21,14 @@ import ImageContextMenu from './components/ImageContextMenu'
 import SupportPromptModal from './components/SupportPromptModal'
 import { FavoriteCollectionPickerModal, FavoriteCollectionsView, ManageCollectionsModal } from './components/FavoriteCollections'
 import { useGlobalClickSuppression } from './lib/clickSuppression'
+import { buildNewApiEmbedSettings, clearNewApiEmbedScope, getNewApiEmbedContext, isNewApiEmbedRequested, setNewApiEmbedScope, startNewApiEmbed } from './lib/newApiEmbed'
 
 let defaultConfigImportStarted = false
 
 export default function App() {
   const [apiOnboardingOpen, setApiOnboardingOpen] = useState(false)
+  const [embeddedReady, setEmbeddedReady] = useState(() => !isNewApiEmbedRequested())
+  const [embeddedError, setEmbeddedError] = useState('')
   const appMode = useStore((s) => s.appMode)
   const showSettings = useStore((s) => s.showSettings)
   const sidebarCollapsed = useStore((s) => s.agentSidebarCollapsed)
@@ -39,6 +42,35 @@ export default function App() {
   }, [showSettings])
 
   useEffect(() => {
+    if (isNewApiEmbedRequested()) {
+      try {
+        const context = getNewApiEmbedContext()
+        const stop = startNewApiEmbed(context, async (config, signal) => {
+          setNewApiEmbedScope(context, config.userId)
+          await initStore()
+          if (signal.aborted) return
+          // 内嵌会话使用独立配置，不能被独立站的预置锁或旧 Key 覆盖。
+          setPresetConfig(null)
+          useStore.getState().setSettings(buildNewApiEmbedSettings(useStore.getState().settings, config))
+          useStore.setState({ appMode: 'gallery', showSettings: false, settingsTabRequest: null })
+          setApiOnboardingOpen(false)
+          setEmbeddedReady(true)
+        }, setEmbeddedError)
+        return () => {
+          stop()
+          const settings = useStore.getState().settings
+          useStore.setState({ settings: normalizeSettings({
+            ...settings,
+            apiKey: '',
+            profiles: settings.profiles.map((profile) => ({ ...profile, apiKey: '', imageApiKey: undefined, textApiKey: undefined })),
+          }) })
+          clearNewApiEmbedScope()
+        }
+      } catch (error) {
+        setEmbeddedError(error instanceof Error ? error.message : '内嵌页面配置无效。')
+        return
+      }
+    }
     if (defaultConfigImportStarted) return
     defaultConfigImportStarted = true
 
@@ -156,6 +188,17 @@ export default function App() {
     document.addEventListener('dragstart', preventPageImageDrag)
     return () => document.removeEventListener('dragstart', preventPageImageDrag)
   }, [])
+
+  if (!embeddedReady || embeddedError) {
+    return (
+      <main className="flex min-h-screen items-center justify-center p-6 text-center">
+        <div role={embeddedError ? 'alert' : 'status'} className="max-w-md space-y-4">
+          <p>{embeddedError || '正在连接中转站并准备生图配置…'}</p>
+          {embeddedError && <button className="rounded-xl bg-blue-500 px-4 py-2 text-white" onClick={() => window.location.reload()}>重新加载</button>}
+        </div>
+      </main>
+    )
+  }
 
   return (
     <div className={appMode === 'agent' ? 'agent-app' : undefined} style={appMode === 'agent' ? { '--agent-sidebar-width': sidebarCollapsed ? '64px' : '264px' } as CSSProperties : undefined}>

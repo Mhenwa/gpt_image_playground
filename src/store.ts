@@ -1,5 +1,6 @@
 import { create } from 'zustand'
-import { persist } from 'zustand/middleware'
+import { createJSONStorage, persist } from 'zustand/middleware'
+import { createNewApiEmbedStorage } from './lib/newApiEmbed'
 import type {
   AgentConversation,
   AgentInputDraft,
@@ -1036,6 +1037,7 @@ export const useStore = create<AppState>()(
     }),
     {
       name: 'gpt-image-playground',
+      storage: createJSONStorage(() => createNewApiEmbedStorage()),
       version: 2,
       migrate: migratePersistedState,
       partialize: getPersistedState,

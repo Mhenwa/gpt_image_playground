@@ -1,9 +1,14 @@
 # 部署时传入固定基础镜像标签或摘要，并核对实际镜像 ID。
 ARG BASE_IMAGE=ghcr.io/cooksleep/gpt_image_playground:latest
 FROM ${BASE_IMAGE}
+ARG SOURCE_REVISION=unknown
+ARG BUILD_DATE=unknown
 
 # 前端在本机构建，首尔只合并静态文件，避免占用现有应用的编译内存。
 COPY dist/ /usr/share/nginx/html/
 COPY deploy/nginx.conf /etc/nginx/templates/default.conf.template
 
-LABEL cc.mhenwa.playground.patch="progressive-image-preview-20261003-05"
+LABEL cc.mhenwa.playground.patch="newapi-embedded-config-20261129-01"
+LABEL org.opencontainers.image.revision="${SOURCE_REVISION}" \
+      org.opencontainers.image.created="${BUILD_DATE}" \
+      org.opencontainers.image.version="0.7.14-mhenwa.20261129.1"
