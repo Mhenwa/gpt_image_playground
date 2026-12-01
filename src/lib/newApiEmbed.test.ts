@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_SETTINGS, getGalleryApiProfile, getAgentTextApiProfile } from './apiProfiles'
+import { DEFAULT_PARAMS } from '../types'
+import { callImageApi } from './api'
 import {
   buildNewApiEmbedSettings,
   createNewApiEmbedStorage,
@@ -148,7 +150,25 @@ describe('New API embedded configuration', () => {
     expect(getGalleryApiProfile(settings)).toMatchObject({
       name: 'playgroud/GPT生图站', apiKey: config.apiKey, baseUrl: config.baseUrl,
       apiMode: 'images', model: 'gpt-image-2', apiProxy: false,
+      streamImages: false, responseFormatB64Json: true,
     })
     expect(getAgentTextApiProfile(settings)).toMatchObject({ apiKey: config.apiKey, model: 'gpt-6-sol', apiMode: 'responses' })
+  })
+
+  it('requests Base64 images without streaming by default in an embedded session', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({
+      data: [{ b64_json: 'aW1hZ2U=' }],
+    }), { headers: { 'Content-Type': 'application/json' } }))
+    const settings = buildNewApiEmbedSettings(structuredClone(DEFAULT_SETTINGS), config)
+
+    await callImageApi({ settings, prompt: 'test', params: { ...DEFAULT_PARAMS }, inputImageDataUrls: [] })
+
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    const [url, init] = fetchMock.mock.calls[0]
+    expect(url).toBe(`${config.baseUrl}/images/generations`)
+    const body = JSON.parse(String(init?.body))
+    expect(body.response_format).toBe('b64_json')
+    expect(body.stream).toBeUndefined()
+    expect(body.partial_images).toBeUndefined()
   })
 })

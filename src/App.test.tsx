@@ -154,7 +154,7 @@ describe('API Key setup on app startup', () => {
     })))
     expect(initStore).toHaveBeenCalledTimes(1)
     expect(container.querySelector('[data-onboarding]')?.getAttribute('data-onboarding')).toBe('false')
-    expect(getActiveApiProfile(useStore.getState().settings)).toMatchObject({ name: 'playgroud/GPT生图站', apiKey: 'sk-iframe-only-test', apiProxy: false })
+    expect(getActiveApiProfile(useStore.getState().settings)).toMatchObject({ name: 'playgroud/GPT生图站', apiKey: 'sk-iframe-only-test', apiProxy: false, streamImages: false, responseFormatB64Json: true })
     expect(parent.postMessage).toHaveBeenCalledWith({ type: 'newapi-playground:configured', version: 1, nonce }, 'https://api.mhenwa.cc')
     expect(window.localStorage.getItem('gpt-image-playground')).toBe('standalone-settings')
     await act(async () => root.render(null))

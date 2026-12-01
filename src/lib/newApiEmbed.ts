@@ -81,7 +81,8 @@ export function buildNewApiEmbedSettings(settings: AppSettings, config: NewApiEm
     imageGenerationModel: 'gpt-image-2',
     apiProxy: false,
     codexCli: false,
-    streamImages: true,
+    streamImages: false,
+    responseFormatB64Json: true,
     usage: {
       gallery: { apiMode: 'images', model: 'gpt-image-2' },
       agent: { mode: 'hybrid', textModel: 'gpt-6-sol', imageModel: 'gpt-image-2' },

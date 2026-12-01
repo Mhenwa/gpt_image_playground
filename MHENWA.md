@@ -1,10 +1,10 @@
 # Mhenwa 定制版
 
-本 fork 基于 [CookSleep/gpt_image_playground](https://github.com/CookSleep/gpt_image_playground) 的 v0.7.14，保留原项目与 MIT 许可。本次定制版本为 `0.7.14-mhenwa.20261129.1`，对应部署补丁 `20261129-01`；保留 `20261003-05` 的 API 设置、Agent 和渐进预览定制。
+本 fork 基于 [CookSleep/gpt_image_playground](https://github.com/CookSleep/gpt_image_playground) 的 v0.7.14，保留原项目与 MIT 许可。本次定制版本为 `0.7.14-mhenwa.20261201.1`，对应部署补丁 `20261201-01`；保留 `20261003-05` 的 API 设置、Agent 和渐进预览定制。
 
 ## 当前定制功能
 
-- 从 `api.mhenwa.cc` 或 `apihk.mhenwa.cc` 的 New API 内嵌入口打开时，通过校验来源、父窗口及随机会话标识的握手自动配置专用生图服务。Key 不进入链接和浏览器持久化设置；每个中转站账户的内嵌图片与历史使用独立数据库，不修改独立站原有 Key、配置或记录。额外可信 HTTPS 父源可通过构建时 `VITE_NEWAPI_PARENT_ORIGINS`（逗号分隔）显式指定。
+- 从 `api.mhenwa.cc` 或 `apihk.mhenwa.cc` 的 New API 内嵌入口打开时，通过校验来源、父窗口及随机会话标识的握手自动配置专用生图服务，默认使用非流式传输并请求 Base64（`b64_json`）图片，仍可在设置中手动切换。Key 不进入链接和浏览器持久化设置；每个中转站账户的内嵌图片与历史使用独立数据库，不修改独立站原有 Key、配置或记录。额外可信 HTTPS 父源可通过构建时 `VITE_NEWAPI_PARENT_ORIGINS`（逗号分隔）显式指定。
 - 每次打开页面，当前服务的 API Key 为空或只有空格时，自动弹出简洁的配置引导，默认只显示 API Key；生图与对话独立 Key、地址、服务商、代理和其他选项统一通过一个无边框的「高级选项」文字入口展开，文字颜色和字重与字段标签一致，左侧箭头随展开状态转动。已保存 API 地址也会提示；稍后设置后再次打开或刷新会继续提示，保存或导入 Key 后不再弹出。
 - 配置引导的欢迎文案提供「详细配置查看手册」链接，在新标签页打开 `https://docs.mhenwa.cc/image-playground-intro/`。
 - 提供两个 API 服务预设：默认的 Mhenwa 图片服务，以及 ChatGPT2API 图片服务。在设置的当前配置中切换，也可以从引导的高级选项中选择服务；各自保存自己的 Key。两者默认生图模型均为 `gpt-image-2`，Agent 对话模型分别为 `gpt-6-sol` 和 `gpt-5.6`；ChatGPT2API 的代理请求通过独立路径转发到 `image2.mhenwa.cc`。

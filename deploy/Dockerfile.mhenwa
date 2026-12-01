@@ -8,7 +8,7 @@ ARG BUILD_DATE=unknown
 COPY dist/ /usr/share/nginx/html/
 COPY deploy/nginx.conf /etc/nginx/templates/default.conf.template
 
-LABEL cc.mhenwa.playground.patch="newapi-embedded-config-20261129-01"
+LABEL cc.mhenwa.playground.patch="newapi-embedded-defaults-20261201-01"
 LABEL org.opencontainers.image.revision="${SOURCE_REVISION}" \
       org.opencontainers.image.created="${BUILD_DATE}" \
-      org.opencontainers.image.version="0.7.14-mhenwa.20261129.1"
+      org.opencontainers.image.version="0.7.14-mhenwa.20261201.1"
