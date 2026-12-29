@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { createDefaultOpenAIProfile, DEFAULT_SETTINGS, getAgentImageApiProfile, getAgentTextApiProfile, getGalleryApiProfile, normalizeSettings } from './apiProfiles'
+import { createDefaultOpenAIProfile, DEFAULT_SETTINGS, getAgentImageApiProfile, getAgentTextApiProfile, getGalleryApiProfile, normalizeSettings } from '../providers'
 import { createRequestSettingsForProfile } from './requestSettings'
 import { updateServiceModel } from './serviceModelSelection'
 

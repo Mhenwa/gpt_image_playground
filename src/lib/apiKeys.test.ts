@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { createDefaultOpenAIProfile, getAgentImageApiProfile, getAgentTextApiProfile, getGalleryApiProfile, importCustomProviderSettingsFromJson, mergePresetImportedSettings, normalizeApiProfile, normalizeSettings, switchApiProfileProvider } from './apiProfiles'
+import { createDefaultOpenAIProfile, getAgentImageApiProfile, getAgentTextApiProfile, getGalleryApiProfile, importCustomProviderSettingsFromJson, mergePresetImportedSettings, normalizeApiProfile, normalizeSettings, switchApiProfileProvider } from '../providers'
 
 const profile = createDefaultOpenAIProfile({
   id: 'split', apiKey: 'common-key', imageApiKey: 'image-key', textApiKey: 'text-key',

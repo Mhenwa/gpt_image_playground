@@ -1,13 +1,23 @@
 import { useEffect, useState, useRef, useCallback } from 'react'
+import { createPortal } from 'react-dom'
+import type { ImageComment, TaskRecord } from '../types'
 import { createInputImageFromFile, deleteImageIfUnreferenced, useStore } from '../store'
 import { useCloseOnEscape } from '../hooks/useCloseOnEscape'
-import { useHintTooltip } from '../hooks/useHintTooltip'
+import { useDialogLayer } from '../hooks/useDialogLayer'
+import { useImageNavigationKeys } from '../hooks/useImageNavigationKeys'
 import { usePreventBackgroundScroll } from '../hooks/usePreventBackgroundScroll'
+import { useTaskNavigation } from '../hooks/useTaskNavigation'
 import { createMaskPreviewDataUrl } from '../lib/canvasImage'
 import { suppressGlobalClicks } from '../lib/clickSuppression'
 import { ensureImageCached, getCachedImage } from '../lib/imageCache'
-import ButtonTooltip from './input/buttonTooltip'
-import { EditIcon, RefreshIcon } from './icons'
+import { getImageComments } from '../lib/promptImageMentions'
+import { getTaskOutputSlots } from '../lib/taskState'
+import { getInputImageProfile, getImageEditSupport } from '../domain/image'
+import { CommentPin } from './CommentMarks'
+import MarkupOverlay from './input/markupOverlay'
+import TaskNavigationBar from './TaskNavigationBar'
+import { CloseIcon, EditIcon, ExclamationIcon, RefreshIcon, SpinnerIcon } from './icons'
+import { t, translateError, useLanguage } from '../lib/i18n'
 
 const MIN_SCALE = 1
 const MAX_SCALE = 10
@@ -15,6 +25,7 @@ const SWIPE_INTENT_THRESHOLD = 10
 const SWIPE_ACTION_THRESHOLD = 40
 const DOUBLE_TAP_DELAY = 350
 const DOUBLE_TAP_DISTANCE = 40
+const TAP_MAX_DURATION = 300
 
 type TouchIntent = 'none' | 'horizontal-swipe' | 'vertical-move' | 'zoom-pan' | 'pinch'
 
@@ -23,46 +34,72 @@ function clamp(v: number, min: number, max: number) {
 }
 
 export default function Lightbox() {
+  useLanguage()
   const lightboxImageId = useStore((s) => s.lightboxImageId)
   const lightboxImageList = useStore((s) => s.lightboxImageList)
   const setLightboxImageId = useStore((s) => s.setLightboxImageId)
+  const setDetailTaskImageIndex = useStore((s) => s.setDetailTaskImageIndex)
   const maskDraft = useStore((s) => s.maskDraft)
-  const tasks = useStore((s) => s.tasks)
+  const clearMaskDraft = useStore((s) => s.clearMaskDraft)
+  const maskDisabledReason = useStore((s) => getImageEditSupport(getInputImageProfile(s), s.params, s.settings, s.appMode === 'agent', s.inputImages.length).maskDisabledReason)
+  const lightboxContext = useStore((s) => s.lightboxContext)
   const inputImages = useStore((s) => s.inputImages)
+  const lightboxMarkupIds = useStore((s) => s.lightboxMarkupIds)
+  const lightboxCommentPrompt = useStore((s) => s.lightboxCommentPrompt)
   const replaceInputImage = useStore((s) => s.replaceInputImage)
   const setMaskEditorImageId = useStore((s) => s.setMaskEditorImageId)
+  const setSketchBoard = useStore((s) => s.setSketchBoard)
+  const setConfirmDialog = useStore((s) => s.setConfirmDialog)
+  const settings = useStore((s) => s.settings)
+  const setSettings = useStore((s) => s.setSettings)
   const showToast = useStore((s) => s.showToast)
   const replaceFileInputRef = useRef<HTMLInputElement>(null)
   const replaceImageTargetRef = useRef<string | null>(null)
 
-  const [src, setSrc] = useState('')
+  const [loadedImage, setLoadedImage] = useState<{ id: string; src: string } | null>(null)
   const [maskImageSrc, setMaskImageSrc] = useState('')
   const [maskPreviewSrc, setMaskPreviewSrc] = useState('')
 
+  const src = !lightboxImageId
+    ? undefined
+    : loadedImage?.id === lightboxImageId
+      ? loadedImage.src
+      : getCachedImage(lightboxImageId)
+  const isTaskOutput = lightboxContext?.type === 'task-output'
+  const taskOutputTaskId = isTaskOutput ? lightboxContext.taskId : null
+
+  const hasDialogRoot = typeof document !== 'undefined' && Boolean(document.getElementById('app-dialogs'))
+  const hasDialogLayer = Boolean(lightboxImageId) && hasDialogRoot
+
   const close = useCallback(() => setLightboxImageId(null), [setLightboxImageId])
-  useCloseOnEscape(Boolean(lightboxImageId), close)
-  usePreventBackgroundScroll(Boolean(lightboxImageId))
+  const layer = useDialogLayer(close, 'app-dialogs', hasDialogLayer)
+  useCloseOnEscape(Boolean(lightboxImageId) && !hasDialogLayer, close)
+  usePreventBackgroundScroll(Boolean(lightboxImageId) && !hasDialogLayer)
 
   // 图片加载
   useEffect(() => {
     let cancelled = false
 
     if (!lightboxImageId) {
-      setSrc('')
+      setLoadedImage(null)
       return
     }
-
-    setSrc('')
 
     const imageId = lightboxImageId
     const cached = getCachedImage(imageId)
     if (cached) {
-      setSrc(cached)
-    } else {
-      ensureImageCached(imageId).then((url) => {
-        if (!cancelled && url) setSrc(url)
-      })
+      setLoadedImage({ id: imageId, src: cached })
+      return
     }
+
+    ensureImageCached(imageId)
+      .then((url) => {
+        if (!cancelled) setLoadedImage({ id: imageId, src: url ?? '' })
+      })
+      .catch((err) => {
+        console.warn('Lightbox 加载图片失败:', err)
+        if (!cancelled) setLoadedImage({ id: imageId, src: '' })
+      })
 
     return () => {
       cancelled = true
@@ -78,16 +115,15 @@ export default function Lightbox() {
       return
     }
 
-    if (maskDraft?.targetImageId === lightboxImageId) {
-      setMaskImageSrc(maskDraft.maskDataUrl)
+    if (lightboxContext?.type === 'input') {
+      setMaskImageSrc(maskDraft?.targetImageId === lightboxImageId ? maskDraft.maskDataUrl : '')
       return
     }
 
     setMaskImageSrc('')
 
-    const taskWithMask = tasks.find((t) => t.maskTargetImageId === lightboxImageId && t.maskImageId)
-    if (taskWithMask?.maskImageId) {
-      const maskImageId = taskWithMask.maskImageId
+    if (lightboxContext?.type === 'history' && lightboxContext.maskTargetImageId === lightboxImageId && lightboxContext.maskImageId) {
+      const maskImageId = lightboxContext.maskImageId
       const cached = getCachedImage(maskImageId)
       if (cached) {
         setMaskImageSrc(cached)
@@ -103,7 +139,7 @@ export default function Lightbox() {
     return () => {
       cancelled = true
     }
-  }, [lightboxImageId, maskDraft?.targetImageId, maskDraft?.maskDataUrl, tasks])
+  }, [lightboxImageId, maskDraft?.targetImageId, maskDraft?.maskDataUrl, lightboxContext])
 
   // 生成遮罩预览
   useEffect(() => {
@@ -126,7 +162,7 @@ export default function Lightbox() {
     }
   }, [src, maskImageSrc])
 
-  // 导航
+  // 组内导航
   const currentIndex = lightboxImageId ? lightboxImageList.indexOf(lightboxImageId) : -1
   const total = lightboxImageList.length
   const showNav = total > 1
@@ -134,13 +170,50 @@ export default function Lightbox() {
   const goTo = useCallback((idx: number) => {
     if (lightboxImageList.length === 0) return
     const wrapped = ((idx % lightboxImageList.length) + lightboxImageList.length) % lightboxImageList.length
-    setLightboxImageId(lightboxImageList[wrapped], lightboxImageList)
-  }, [lightboxImageList, setLightboxImageId])
+    const nextImageId = lightboxImageList[wrapped]
+    setLightboxImageId(nextImageId, lightboxImageList, lightboxCommentPrompt, lightboxMarkupIds, lightboxContext)
+    if (lightboxContext?.type === 'task-output') {
+      const state = useStore.getState()
+      if (state.detailTaskId === lightboxContext.taskId) {
+        const task = state.tasks.find((item) => item.id === lightboxContext.taskId)
+        const slotIndex = task ? getTaskOutputSlots(task).findIndex((slot) => slot.imageId === nextImageId) : -1
+        if (slotIndex >= 0) setDetailTaskImageIndex(slotIndex)
+      }
+    }
+  }, [lightboxCommentPrompt, lightboxImageList, lightboxMarkupIds, lightboxContext, setDetailTaskImageIndex, setLightboxImageId])
 
-  const goPrev = useCallback(() => { if (showNav) goTo(currentIndex - 1) }, [showNav, currentIndex, goTo])
-  const goNext = useCallback(() => { if (showNav) goTo(currentIndex + 1) }, [showNav, currentIndex, goTo])
+  const navigateImage = useCallback((step: -1 | 1) => {
+    if (showNav) goTo(currentIndex + step)
+  }, [showNav, currentIndex, goTo])
+  const goPrev = useCallback(() => navigateImage(-1), [navigateImage])
+  const goNext = useCallback(() => navigateImage(1), [navigateImage])
 
-  const isInputImage = Boolean(lightboxImageId && inputImages.some((image) => image.id === lightboxImageId))
+  // 跨任务导航
+  const handleSelectTask = useCallback((nextTask: TaskRecord) => {
+    const nextImageId = nextTask.outputImages[0]
+    if (!nextImageId) return
+    const state = useStore.getState()
+    const nextSlotIndex = getTaskOutputSlots(nextTask).findIndex((slot) => slot.imageId === nextImageId)
+    if (state.detailTaskId) {
+      state.setDetailTaskId(nextTask.id, state.detailTaskSource, nextSlotIndex >= 0 ? nextSlotIndex : 0)
+    }
+    setLightboxImageId(nextImageId, nextTask.outputImages, null, {}, {
+      type: 'task-output',
+      taskId: nextTask.id,
+    })
+  }, [setLightboxImageId])
+
+  const taskNav = useTaskNavigation({
+    active: Boolean(lightboxImageId && taskOutputTaskId),
+    currentTaskId: taskOutputTaskId,
+    onlyWithImages: true,
+    onSelectTask: handleSelectTask,
+  })
+  const navigateTask = taskNav.navigate
+  const goPrevTask = useCallback(() => navigateTask(-1), [navigateTask])
+  const goNextTask = useCallback(() => navigateTask(1), [navigateTask])
+
+  const isInputImage = lightboxContext?.type === 'input' && Boolean(lightboxImageId && inputImages.some((image) => image.id === lightboxImageId))
 
   const openReplaceFilePicker = useCallback(() => {
     if (!lightboxImageId || !isInputImage) return
@@ -158,7 +231,7 @@ export default function Lightbox() {
     try {
       const image = await createInputImageFromFile(file)
       if (!image) {
-        showToast('请选择有效图片', 'error')
+        showToast(t('lightbox.chooseAValidImage'), 'error')
         return
       }
 
@@ -166,51 +239,105 @@ export default function Lightbox() {
       const targetIdx = currentImages.findIndex((item) => item.id === targetId)
       if (targetIdx < 0) {
         void deleteImageIfUnreferenced(image.id)
-        showToast('原参考图已不存在', 'error')
+        showToast(t('lightbox.theOriginalReferenceImageIsMissing'), 'error')
         return
       }
       if (targetId === image.id) {
-        showToast('参考图未变化', 'info')
+        showToast(t('lightbox.referenceImageUnchanged'), 'info')
         return
       }
       if (currentImages.some((item, idx) => idx !== targetIdx && item.id === image.id)) {
-        showToast('这张图片已在参考图中', 'info')
+        showToast(t('lightbox.thisImageIsAlreadyAReference'), 'info')
         return
       }
 
       replaceInputImage(targetIdx, image)
       const nextList = lightboxImageList.map((id) => id === targetId ? image.id : id)
-      setLightboxImageId(image.id, nextList)
-      showToast('参考图已替换', 'success')
+      setLightboxImageId(image.id, nextList, lightboxCommentPrompt, lightboxMarkupIds, lightboxContext)
+      showToast(t('lightbox.referenceImageReplaced'), 'success')
     } catch (err) {
-      showToast(`参考图替换失败：${err instanceof Error ? err.message : String(err)}`, 'error')
+      showToast(t('lightbox.couldNotReplaceReferenceImage', { detail: translateError(err) }), 'error')
     }
-  }, [lightboxImageList, replaceInputImage, setLightboxImageId, showToast])
+  }, [lightboxCommentPrompt, lightboxImageList, lightboxMarkupIds, lightboxContext, replaceInputImage, setLightboxImageId, showToast])
 
   const editInputImage = useCallback(() => {
-    if (!lightboxImageId || !isInputImage) return
+    if (!lightboxImageId || !isInputImage || !src) return
     const imageId = lightboxImageId
-    close()
-    setMaskEditorImageId(imageId)
-  }, [close, isInputImage, lightboxImageId, setMaskEditorImageId])
+    const baseImageSrc = src
 
-  // 键盘左右切换
-  useEffect(() => {
-    if (!lightboxImageId || !showNav) return
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'ArrowLeft') { e.preventDefault(); goPrev() }
-      if (e.key === 'ArrowRight') { e.preventDefault(); goNext() }
+    // 已是遮罩主图时继续编辑遮罩
+    if (maskDraft?.targetImageId === imageId && !maskDisabledReason) {
+      close()
+      setMaskEditorImageId(imageId)
+      return
     }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [lightboxImageId, showNav, goPrev, goNext])
 
-  if (!lightboxImageId || !src) return null
+    const openSketch = () => {
+      close()
+      setSketchBoard({ baseImageSrc, replaceImageId: imageId })
+    }
+    const openMask = () => {
+      if (maskDisabledReason) return
+      if (maskDraft) {
+        showToast(t('lightbox.removeTheCurrentMaskBeforeAddingAnother'), 'info')
+        return
+      }
+      close()
+      setMaskEditorImageId(imageId)
+    }
+    const remember = (choice: 'sketch' | 'mask', checked?: boolean) => {
+      if (checked) setSettings({ referenceImageEditAction: choice })
+    }
 
-  return (
+    if (maskDisabledReason || settings.referenceImageEditAction === 'sketch') {
+      openSketch()
+      return
+    }
+    if (settings.referenceImageEditAction === 'mask' && !maskDisabledReason) {
+      openMask()
+      return
+    }
+
+    setConfirmDialog({
+      title: t('lightbox.editImage'),
+      message: t('lightbox.useTheSketchboardToDrawAndComment'),
+      checkbox: { label: t('lightbox.useThisChoiceByDefault') },
+      buttons: [
+        {
+          label: t('common.mask'),
+          tone: 'secondary',
+          action: (checked) => {
+            remember('mask', checked)
+            openMask()
+          },
+        },
+        {
+          label: t('lightbox.sketchboard'),
+          tone: 'primary',
+          action: (checked) => {
+            remember('sketch', checked)
+            openSketch()
+          },
+        },
+      ],
+    })
+  }, [close, isInputImage, lightboxImageId, maskDraft, maskDisabledReason, setConfirmDialog, setMaskEditorImageId, setSettings, setSketchBoard, settings.referenceImageEditAction, showToast, src])
+
+  const navLayer = hasDialogLayer ? layer : null
+  useImageNavigationKeys(Boolean(lightboxImageId) && showNav, navigateImage, { layer: navLayer, mode: 'plain-horizontal' })
+  useImageNavigationKeys(Boolean(lightboxImageId) && taskNav.enabled, taskNav.navigate, { layer: navLayer, mode: 'modified-all' })
+
+  if (!lightboxImageId) return null
+
+  // 打开预览的入口（输入栏、任务详情、Agent 消息）会传入对应的提示词，图片在列表中的位置即其序号
+  const comments = lightboxCommentPrompt != null && currentIndex >= 0 ? getImageComments(lightboxCommentPrompt, currentIndex) : []
+
+  const content = (
     <>
       <LightboxInner
         src={src}
+        comments={comments}
+        markupImageId={lightboxMarkupIds[lightboxImageId]}
         imageId={lightboxImageId}
         maskPreviewSrc={maskPreviewSrc}
         onClose={close}
@@ -219,9 +346,17 @@ export default function Lightbox() {
         total={total}
         onPrev={goPrev}
         onNext={goNext}
+        showTaskNav={taskNav.enabled}
+        taskNavIndex={taskNav.currentIndex}
+        taskNavTotal={taskNav.tasks.length}
+        onPrevTask={goPrevTask}
+        onNextTask={goNextTask}
         showInputActions={isInputImage}
-        editDisabled={Boolean(maskDraft && maskDraft.targetImageId !== lightboxImageId)}
         onReplace={openReplaceFilePicker}
+        onRemoveMask={maskDraft?.targetImageId === lightboxImageId && maskDisabledReason ? () => {
+          clearMaskDraft()
+          showToast(t('common.maskRemoved'), 'success')
+        } : undefined}
         onEdit={editInputImage}
       />
       <input
@@ -233,11 +368,15 @@ export default function Lightbox() {
       />
     </>
   )
+
+  return hasDialogLayer ? createPortal(content, layer) : content
 }
 
 interface LightboxInnerProps {
-  src: string
+  src?: string
+  comments: ImageComment[]
   imageId: string
+  markupImageId?: string
   maskPreviewSrc?: string
   onClose: () => void
   showNav: boolean
@@ -245,17 +384,42 @@ interface LightboxInnerProps {
   total: number
   onPrev: () => void
   onNext: () => void
+  showTaskNav: boolean
+  taskNavIndex: number
+  taskNavTotal: number
+  onPrevTask: () => void
+  onNextTask: () => void
   showInputActions: boolean
-  editDisabled: boolean
   onReplace: () => void
+  onRemoveMask?: () => void
   onEdit: () => void
 }
 
 /** 内部组件：保证挂载时 DOM 已经存在，所有 ref / effect 都可靠 */
-function LightboxInner({ src, imageId, maskPreviewSrc, onClose, showNav, currentIndex, total, onPrev, onNext, showInputActions, editDisabled, onReplace, onEdit }: LightboxInnerProps) {
+function LightboxInner({
+  src,
+  comments,
+  imageId,
+  markupImageId,
+  maskPreviewSrc,
+  onClose,
+  showNav,
+  currentIndex,
+  total,
+  onPrev,
+  onNext,
+  showTaskNav,
+  taskNavIndex,
+  taskNavTotal,
+  onPrevTask,
+  onNextTask,
+  showInputActions,
+  onReplace,
+  onRemoveMask,
+  onEdit,
+}: LightboxInnerProps) {
   const containerRef = useRef<HTMLDivElement>(null)
   const openedAtRef = useRef(Date.now())
-  const editHint = useHintTooltip({ enabled: () => editDisabled })
 
   // 用 ref 追踪最新变换，避免闭包过期
   const scaleRef = useRef(1)
@@ -268,6 +432,23 @@ function LightboxInner({ src, imageId, maskPreviewSrc, onClose, showNav, current
 
   // 缩放倍率显示：2s 无操作后自动隐藏
   const [showZoomBadge, setShowZoomBadge] = useState(false)
+  const imageKey = src ? `${imageId}\0${src}` : null
+  const [failedImageKey, setFailedImageKey] = useState<string | null>(null)
+  const hasLoadError = src === '' || (imageKey !== null && failedImageKey === imageKey)
+  const hasDisplayableImage = Boolean(src) && !hasLoadError
+  const hasDisplayableImageRef = useRef(hasDisplayableImage)
+  hasDisplayableImageRef.current = hasDisplayableImage
+  // 点击评论气泡可收起 / 展开其文字，切换到其他图片时恢复全部展开
+  const [hiddenComments, setHiddenComments] = useState<{ imageId: string; indexes: number[] }>({ imageId, indexes: [] })
+  // 渲染期间发现图片已切换就直接重置，避免切回原图时沿用旧的收起状态，也不会闪一帧
+  if (hiddenComments.imageId !== imageId) setHiddenComments({ imageId, indexes: [] })
+  const hiddenCommentIndexes = hiddenComments.indexes
+  const toggleComment = (idx: number) => {
+    setHiddenComments({
+      imageId,
+      indexes: hiddenCommentIndexes.includes(idx) ? hiddenCommentIndexes.filter((item) => item !== idx) : [...hiddenCommentIndexes, idx],
+    })
+  }
   const zoomTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   // 拖拽状态
   const dragRef = useRef({
@@ -299,6 +480,7 @@ function LightboxInner({ src, imageId, maskPreviewSrc, onClose, showNav, current
   const touchMovedRef = useRef(false)
   const swipeHandledRef = useRef(false)
   const doubleTapHandledRef = useRef(false)
+  const touchSuppressedRef = useRef(false)
   const closeTapTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   // 判断本次 mousedown → mouseup 是否发生了拖拽，用于区分点击和拖拽
@@ -312,17 +494,13 @@ function LightboxInner({ src, imageId, maskPreviewSrc, onClose, showNav, current
     scaleRef.current = 1
     txRef.current = 0
     tyRef.current = 0
-    rerender()
-  }, [src, rerender])
-
-  useEffect(() => {
-    const suppressClick = () => {
-      suppressNextClickRef.current = true
+    setShowZoomBadge(false)
+    if (zoomTimerRef.current) {
+      clearTimeout(zoomTimerRef.current)
+      zoomTimerRef.current = null
     }
-
-    window.addEventListener('image-context-menu-dismiss-lightbox-click', suppressClick)
-    return () => window.removeEventListener('image-context-menu-dismiss-lightbox-click', suppressClick)
-  }, [])
+    rerender()
+  }, [src, imageId, rerender])
 
   const getCenter = useCallback(() => {
     const rect = containerRef.current?.getBoundingClientRect()
@@ -379,6 +557,7 @@ function LightboxInner({ src, imageId, maskPreviewSrc, onClose, showNav, current
     if (!el) return
 
     const onWheel = (e: WheelEvent) => {
+      if (!hasDisplayableImageRef.current) return
       e.preventDefault()
       const s = scaleRef.current
       const tx = txRef.current
@@ -454,6 +633,7 @@ function LightboxInner({ src, imageId, maskPreviewSrc, onClose, showNav, current
   // ====== 鼠标双击缩放 ======
   const onDoubleClick = useCallback((e: React.MouseEvent) => {
     e.stopPropagation()
+    if (!hasDisplayableImageRef.current) return
     if (Date.now() - openedAtRef.current < DOUBLE_TAP_DELAY) return
     if (scaleRef.current > 1) {
       apply(1, 0, 0)
@@ -471,7 +651,10 @@ function LightboxInner({ src, imageId, maskPreviewSrc, onClose, showNav, current
     if (!el) return
 
     const onTouchStart = (e: TouchEvent) => {
+      if (touchSuppressedRef.current) return
+
       if (e.touches.length === 2) {
+        if (!hasDisplayableImageRef.current) return
         e.preventDefault()
         cancelCloseTap()
         resetTouchGesture()
@@ -492,11 +675,12 @@ function LightboxInner({ src, imageId, maskPreviewSrc, onClose, showNav, current
         }
         dragRef.current.active = false
       } else if (e.touches.length === 1) {
+        cancelCloseTap()
         const t = e.touches[0]
         const now = Date.now()
         const prev = tapRef.current
         touchStartedOnImageRef.current = e.target instanceof HTMLImageElement
-        touchStartedOnControlRef.current = e.target instanceof Element && Boolean(e.target.closest('button'))
+        touchStartedOnControlRef.current = e.target instanceof Element && Boolean(e.target.closest('button, [data-lightbox-control]'))
         touchStartRef.current = { x: t.clientX, y: t.clientY, time: now }
         touchIntentRef.current = 'none'
         touchMovedRef.current = false
@@ -541,6 +725,7 @@ function LightboxInner({ src, imageId, maskPreviewSrc, onClose, showNav, current
     }
 
     const onTouchMove = (e: TouchEvent) => {
+      if (touchSuppressedRef.current) return
       if (pinchRef.current.active && e.touches.length === 2) {
         e.preventDefault()
         const [a, b] = [e.touches[0], e.touches[1]]
@@ -584,6 +769,14 @@ function LightboxInner({ src, imageId, maskPreviewSrc, onClose, showNav, current
       if (e.touches.length < 2) pinchRef.current.active = false
       if (e.touches.length === 0) {
         dragRef.current.active = false
+        if (touchSuppressedRef.current) {
+          touchSuppressedRef.current = false
+          cancelCloseTap()
+          suppressNextClickBriefly()
+          tapRef.current = { time: 0, x: 0, y: 0 }
+          resetTouchGesture()
+          return
+        }
         if (hadMultiTouchRef.current) {
           hadMultiTouchRef.current = false
           tapRef.current = { time: 0, x: 0, y: 0 }
@@ -598,8 +791,13 @@ function LightboxInner({ src, imageId, maskPreviewSrc, onClose, showNav, current
         }
 
         const start = touchStartRef.current
+        if (!start) {
+          resetTouchGesture()
+          return
+        }
         const changed = e.changedTouches[0]
-        const dx = start && changed ? changed.clientX - start.x : 0
+        const dx = changed ? changed.clientX - start.x : 0
+        const elapsed = Date.now() - start.time
         const intent = touchIntentRef.current
         const moved = touchMovedRef.current
 
@@ -617,7 +815,8 @@ function LightboxInner({ src, imageId, maskPreviewSrc, onClose, showNav, current
           return
         }
 
-        if (moved || intent === 'vertical-move' || intent === 'zoom-pan') {
+        if (moved || intent === 'vertical-move' || intent === 'zoom-pan' || elapsed >= TAP_MAX_DURATION) {
+          cancelCloseTap()
           suppressNextClickBriefly()
           tapRef.current = { time: 0, x: 0, y: 0 }
           resetTouchGesture()
@@ -654,15 +853,27 @@ function LightboxInner({ src, imageId, maskPreviewSrc, onClose, showNav, current
       tapRef.current = { time: 0, x: 0, y: 0 }
       hadMultiTouchRef.current = false
       doubleTapHandledRef.current = false
+      touchSuppressedRef.current = false
       pinchRef.current.active = false
       dragRef.current.active = false
       resetTouchGesture()
+    }
+
+    const onContextMenu = () => {
+      cancelCloseTap()
+      tapRef.current = { time: 0, x: 0, y: 0 }
+      dragRef.current.active = false
+      suppressNextClickBriefly()
+      if (touchStartRef.current) {
+        touchSuppressedRef.current = true
+      }
     }
 
     el.addEventListener('touchstart', onTouchStart, { passive: false })
     el.addEventListener('touchmove', onTouchMove, { passive: false })
     el.addEventListener('touchend', onTouchEnd)
     el.addEventListener('touchcancel', onTouchCancel)
+    el.addEventListener('contextmenu', onContextMenu)
     return () => {
       cancelCloseTap()
       if (suppressClickTimerRef.current) {
@@ -673,6 +884,7 @@ function LightboxInner({ src, imageId, maskPreviewSrc, onClose, showNav, current
       el.removeEventListener('touchmove', onTouchMove)
       el.removeEventListener('touchend', onTouchEnd)
       el.removeEventListener('touchcancel', onTouchCancel)
+      el.removeEventListener('contextmenu', onContextMenu)
     }
   }, [apply, cancelCloseTap, getCenter, onClose, onNext, onPrev, resetTouchGesture, showNav, suppressNextClickBriefly])
 
@@ -697,27 +909,84 @@ function LightboxInner({ src, imageId, maskPreviewSrc, onClose, showNav, current
     >
       <div className="absolute inset-0 bg-black/35 dark:bg-black/70 backdrop-blur-md animate-fade-in" />
       <div className="relative animate-zoom-in">
+        {/* 不设 will-change: transform，避免 Chromium 将缩放层锁定在 1x 纹理导致高分原图放大发糊 */}
         <div
           className="relative flex items-center justify-center"
           style={{
             transform: `translate(${tx}px, ${ty}px) scale(${s})`,
             transition: isDragging ? 'none' : 'transform 0.2s ease-out',
-            willChange: 'transform',
           }}
         >
-          <img
-            src={src}
-            data-image-id={imageId}
-            className="saveable-image max-w-[90vw] max-h-[70vh] sm:max-w-[85vw] sm:max-h-[75vh] object-contain rounded-lg shadow-2xl"
-            onDragStart={(e) => e.preventDefault()}
-            alt=""
-          />
-          {maskPreviewSrc && (
-            <img
-              src={maskPreviewSrc}
-              className="absolute inset-0 w-full h-full object-contain rounded-lg pointer-events-none"
-              alt=""
-            />
+          {hasDisplayableImage && src ? (
+            <>
+              <img
+                src={src}
+                data-image-id={imageId}
+                className="saveable-image max-w-[90vw] max-h-[70vh] sm:max-w-[85vw] sm:max-h-[75vh] object-contain rounded-lg shadow-2xl"
+                onDragStart={(e) => e.preventDefault()}
+                onError={() => setFailedImageKey(imageKey)}
+                alt=""
+              />
+              {maskPreviewSrc && (
+                <img
+                  src={maskPreviewSrc}
+                  className="absolute inset-0 w-full h-full object-contain rounded-lg pointer-events-none"
+                  alt=""
+                />
+              )}
+              {markupImageId && <MarkupOverlay key={markupImageId} imageId={markupImageId} className="object-contain rounded-lg" />}
+              {comments.map((comment, idx) => (
+                // 气泡尖角落在评论位置，并抵消外层缩放，保持屏幕上的大小不变；靠右的评论文字放到气泡左侧，避免伸出图片
+                <div
+                  key={idx}
+                  className="pointer-events-none absolute"
+                  style={{
+                    left: `${comment.x * 100}%`,
+                    bottom: `${(1 - comment.y) * 100}%`,
+                    transform: `scale(${1 / s})`,
+                    transformOrigin: '0 100%',
+                    transition: isDragging ? 'none' : 'transform 0.2s ease-out',
+                  }}
+                >
+                  {/* 用按钮承载气泡，触摸手势会把它识别为控件，点按不会关闭预览 */}
+                  <button
+                    type="button"
+                    aria-label={hiddenCommentIndexes.includes(idx) ? t('lightbox.showComment', { value: idx + 1 }) : t('lightbox.hideComment', { value: idx + 1 })}
+                    aria-pressed={!hiddenCommentIndexes.includes(idx)}
+                    className="pointer-events-auto block cursor-pointer"
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      toggleComment(idx)
+                    }}
+                    onDoubleClick={(e) => e.stopPropagation()}
+                  >
+                    <CommentPin index={idx} />
+                  </button>
+                  {/* 收起时向气泡一侧缩小淡出 */}
+                  <span className={`absolute bottom-0 w-max max-w-[18rem] whitespace-pre-wrap break-words rounded-xl border border-line bg-popover px-3 py-2 text-sm leading-snug text-fg shadow-lg backdrop-blur-md transition-[opacity,transform] duration-150 ease-out ${
+                    comment.x > 0.6 ? 'right-full mr-1.5 origin-bottom-right' : 'left-full ml-1.5 origin-bottom-left'
+                  } ${hiddenCommentIndexes.includes(idx) ? 'scale-75 opacity-0' : 'scale-100 opacity-100'}`}>
+                    {comment.text}
+                  </span>
+                </div>
+              ))}
+            </>
+          ) : hasLoadError ? (
+            <div
+              role="status"
+              className="scrim-chip flex items-center gap-2 rounded-2xl px-4 py-3 text-sm font-medium shadow-lg"
+            >
+              <ExclamationIcon className="w-5 h-5 shrink-0" />
+              <span>{t('runtimeErrors.imageLoadFailed')}</span>
+            </div>
+          ) : (
+            <div
+              role="status"
+              aria-busy="true"
+              className="scrim-chip flex items-center justify-center rounded-2xl p-4 shadow-lg"
+            >
+              <SpinnerIcon className="w-7 h-7 animate-spin" />
+            </div>
           )}
         </div>
       </div>
@@ -726,16 +995,22 @@ function LightboxInner({ src, imageId, maskPreviewSrc, onClose, showNav, current
       {showNav && !isZoomed && (
         <>
           <button
+            type="button"
+            aria-label={t('taskNavigation.previousImage')}
             className={`${navBtnClass} left-3 sm:left-5`}
-            onClick={(e) => { e.stopPropagation(); goPrev() }}
+            onClick={(e) => { e.stopPropagation(); onPrev() }}
+            onDoubleClick={(e) => e.stopPropagation()}
           >
             <svg className="w-5 h-5 sm:w-6 sm:h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
             </svg>
           </button>
           <button
+            type="button"
+            aria-label={t('taskNavigation.nextImage')}
             className={`${navBtnClass} right-3 sm:right-5`}
-            onClick={(e) => { e.stopPropagation(); goNext() }}
+            onClick={(e) => { e.stopPropagation(); onNext() }}
+            onDoubleClick={(e) => e.stopPropagation()}
           >
             <svg className="w-5 h-5 sm:w-6 sm:h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
@@ -744,36 +1019,44 @@ function LightboxInner({ src, imageId, maskPreviewSrc, onClose, showNav, current
         </>
       )}
 
+      {/* 跨任务切换 */}
+      {showTaskNav && !isZoomed && !showInputActions && (
+        <div className="pointer-events-none absolute inset-x-0 bottom-[max(1.5rem,calc(var(--safe-area-bottom)+0.75rem))] sm:bottom-8 z-10 flex justify-center px-4">
+          <TaskNavigationBar
+            currentIndex={taskNavIndex}
+            total={taskNavTotal}
+            onPrev={onPrevTask}
+            onNext={onNextTask}
+            shortcutMode="modified-arrows"
+          />
+        </div>
+      )}
+
       {/* 参考图操作 */}
       {showInputActions && !isZoomed && (
-        <div className="absolute bottom-8 left-1/2 z-10 flex w-max -translate-x-1/2 items-center gap-2 rounded-2xl bg-white/90 dark:bg-black/60 p-2 backdrop-blur-xl border border-gray-200/80 dark:border-white/15 shadow-2xl transition-colors" onClick={(e) => e.stopPropagation()}>
+        <div
+          data-lightbox-control
+          className="absolute bottom-8 left-1/2 z-10 flex w-max -translate-x-1/2 items-center gap-2 rounded-2xl bg-white/90 dark:bg-black/60 p-2 backdrop-blur-xl border border-gray-200/80 dark:border-white/15 shadow-2xl transition-colors"
+          onClick={(e) => e.stopPropagation()}
+          onDoubleClick={(e) => e.stopPropagation()}
+        >
           <button
             type="button"
             className="flex items-center justify-center gap-2 whitespace-nowrap rounded-xl px-5 py-2.5 text-sm font-medium text-gray-700 hover:bg-gray-100 dark:text-white/90 dark:hover:bg-white/15 transition active:scale-95"
             onClick={onReplace}
           >
             <RefreshIcon className="w-4 h-4" />
-            <span>替换图片</span>
+            <span>{t('lightbox.replaceImage')}</span>
           </button>
-          <div
-            className="relative flex items-center"
-            onMouseEnter={editHint.show}
-            onMouseLeave={editHint.hide}
-            onTouchStart={editHint.startTouch}
-            onTouchEnd={editHint.clearTimer}
-            onTouchCancel={editHint.hide}
+          <button
+            type="button"
+            disabled={!onRemoveMask && !hasDisplayableImage}
+            className="flex items-center justify-center gap-2 whitespace-nowrap rounded-xl btn-primary px-5 py-2.5 text-sm font-medium shadow-md transition enabled:hover:shadow-blue-500/25 enabled:active:scale-95 disabled:cursor-not-allowed disabled:opacity-50"
+            onClick={onRemoveMask ?? onEdit}
           >
-            <ButtonTooltip visible={editDisabled && editHint.visible} text="只能有一张遮罩图" />
-            <button
-              type="button"
-              disabled={editDisabled}
-              className={`flex items-center justify-center gap-2 whitespace-nowrap rounded-xl px-5 py-2.5 text-sm font-medium shadow-md transition active:scale-95 ${editDisabled ? 'cursor-not-allowed bg-gray-100 text-gray-400 dark:bg-white/10 dark:text-white/40 shadow-none' : 'bg-blue-500 text-white hover:bg-blue-600 hover:shadow-blue-500/25'}`}
-              onClick={onEdit}
-            >
-              <EditIcon className="w-4 h-4" />
-              <span>编辑图片</span>
-            </button>
-          </div>
+            {onRemoveMask ? <CloseIcon className="w-4 h-4" /> : <EditIcon className="w-4 h-4" />}
+            <span>{onRemoveMask ? t('common.removeMask') : t('lightbox.editImage')}</span>
+          </button>
         </div>
       )}
 
@@ -794,7 +1077,4 @@ function LightboxInner({ src, imageId, maskPreviewSrc, onClose, showNav, current
       )}
     </div>
   )
-
-  function goPrev() { onPrev() }
-  function goNext() { onNext() }
 }

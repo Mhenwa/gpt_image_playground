@@ -1,16 +1,20 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
+import { TITLEBAR_HEIGHT } from '../lib/platform'
 import { onDismissTooltips } from '../lib/tooltipDismiss'
 
 interface ViewportTooltipProps {
   visible: boolean
   children: ReactNode
   className?: string
+  onDismiss?: () => void
 }
 
-export default function ViewportTooltip({ visible, children, className = '' }: ViewportTooltipProps) {
+export default function ViewportTooltip({ visible, children, className = '', onDismiss }: ViewportTooltipProps) {
   const anchorRef = useRef<HTMLSpanElement>(null)
   const tooltipRef = useRef<HTMLDivElement>(null)
+  const onDismissRef = useRef(onDismiss)
+  onDismissRef.current = onDismiss
   const [position, setPosition] = useState<{
     left: number
     top: number
@@ -18,20 +22,26 @@ export default function ViewportTooltip({ visible, children, className = '' }: V
     placement: 'top' | 'bottom'
   } | null>(null)
 
+  const hasContent = children !== null && children !== undefined && typeof children !== 'boolean'
+    && (typeof children !== 'string' || children.trim().length > 0)
+
   // Global dismiss: when any modal opens, suppress the tooltip even if
   // the parent still passes visible=true.  Reset when visible goes back
   // to false (so the next hover cycle works normally).
   const [suppressed, setSuppressed] = useState(false)
 
   useEffect(() => {
-    if (!visible) {
+    if (!visible || !hasContent) {
       setSuppressed(false)
       return
     }
-    return onDismissTooltips(() => setSuppressed(true))
-  }, [visible])
+    return onDismissTooltips(() => {
+      setSuppressed(true)
+      onDismissRef.current?.()
+    })
+  }, [visible, hasContent])
 
-  const effectiveVisible = visible && !suppressed
+  const effectiveVisible = visible && hasContent && !suppressed
 
   // 检查锚点中心是否仍在最上层可命中（未被弹窗等遮挡）
   const isAnchorExposed = (anchor: HTMLElement, rect: DOMRect) => {
@@ -51,6 +61,7 @@ export default function ViewportTooltip({ visible, children, className = '' }: V
       if (!(target instanceof Node)) return
       if (anchorParent?.contains(target) || tooltipRef.current?.contains(target)) return
       setSuppressed(true)
+      onDismissRef.current?.()
     }
 
     document.addEventListener('pointerdown', hideIfOutside, true)
@@ -88,9 +99,19 @@ export default function ViewportTooltip({ visible, children, className = '' }: V
       const anchorCenter = anchorRect.left + anchorRect.width / 2
       const maxLeft = Math.max(margin, window.innerWidth - tooltipRect.width - margin)
       const left = Math.min(Math.max(anchorCenter - tooltipRect.width / 2, margin), maxLeft)
-      const aboveTop = anchorRect.top - tooltipRect.height - gap
-      const placement = aboveTop >= margin ? 'top' : 'bottom'
-      const top = placement === 'top' ? aboveTop : anchorRect.bottom + gap
+      const minTop = margin + TITLEBAR_HEIGHT
+      const spaceAbove = anchorRect.top - gap - minTop
+      const spaceBelow = window.innerHeight - margin - anchorRect.bottom - gap
+      const placement = tooltipRect.height <= spaceAbove
+        ? 'top'
+        : tooltipRect.height <= spaceBelow
+          ? 'bottom'
+          : spaceAbove >= spaceBelow ? 'top' : 'bottom'
+      const rawTop = placement === 'top'
+        ? anchorRect.top - tooltipRect.height - gap
+        : anchorRect.bottom + gap
+      const maxTop = Math.max(minTop, window.innerHeight - margin - tooltipRect.height)
+      const top = Math.min(Math.max(rawTop, minTop), maxTop)
 
       setPosition({
         left,
@@ -115,7 +136,7 @@ export default function ViewportTooltip({ visible, children, className = '' }: V
       {effectiveVisible && createPortal(
         <div
           ref={tooltipRef}
-          className={`fixed pointer-events-none rounded-lg bg-gray-800 px-3 py-2 text-xs font-normal text-white shadow-lg ${className}`}
+          className={`fixed pointer-events-none rounded-lg bg-gray-800 px-3 py-2 text-xs font-normal leading-relaxed text-white shadow-lg ${className}`}
           style={{
             left: position?.left ?? 0,
             top: position?.top ?? 0,

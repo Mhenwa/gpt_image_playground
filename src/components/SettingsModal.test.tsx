@@ -1,398 +1,125 @@
 // @vitest-environment jsdom
+
 import { act } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import SettingsModal from './SettingsModal'
+import { createRoot } from 'react-dom/client'
+import { expect, it, vi } from 'vitest'
 import { useStore } from '../store'
-import { createDefaultOpenAIProfile, DEFAULT_SETTINGS, getAgentImageApiProfile, getAgentTextApiProfile, getGalleryApiProfile, normalizeSettings } from '../lib/apiProfiles'
-import { setPresetConfig } from '../lib/presetConfig'
-import { copyTextToClipboard } from '../lib/clipboard'
+import SettingsModal from './SettingsModal'
 
-vi.mock('../hooks/useModelCatalog', () => ({
-  default: () => ({ models: ['gpt-image-2', 'gpt-image-2.5', 'gpt-5.6-sol', 'gpt-6.1-sol'], loading: false, error: '', refresh: vi.fn() }),
-}))
-vi.mock('./MarkdownRenderer', () => ({ default: () => null }))
-vi.mock('../lib/clipboard', () => ({ copyTextToClipboard: vi.fn(async () => {}), getClipboardFailureMessage: vi.fn() }))
+it('switches the open settings dialog and keeps the active API profile', () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const container = document.createElement('div')
+  container.id = 'app-dialogs'
+  document.body.append(container)
+  const root = createRoot(document.createElement('div'))
+  const initial = useStore.getState()
 
-describe('unified API settings', () => {
-  let root: Root
-  let container: HTMLDivElement
-
-  beforeEach(() => {
-    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
-    vi.mocked(copyTextToClipboard).mockClear()
-    vi.spyOn(HTMLButtonElement.prototype, 'getBoundingClientRect').mockReturnValue({ x: 20, y: 100, width: 280, height: 30, top: 100, left: 20, right: 300, bottom: 130, toJSON: () => ({}) })
-    setPresetConfig({ customProviders: [], profiles: [] })
-    const profile = createDefaultOpenAIProfile({
-      id: 'shared', name: 'Shared API', baseUrl: 'https://example.com/v1', apiKey: 'test-only-key',
-      usage: {
-        gallery: { apiMode: 'images', model: 'gpt-image-2' },
-        agent: { mode: 'hybrid', textModel: 'gpt-5.6-sol', imageModel: 'gpt-image-2.5' },
-      },
+  try {
+    act(() => {
+      useStore.getState().setSettings({ language: 'zh-CN' })
+      useStore.getState().setShowSettings(true)
+      root.render(<SettingsModal />)
     })
-    useStore.setState({
-      settings: normalizeSettings({ ...DEFAULT_SETTINGS, profiles: [profile], activeProfileId: profile.id }),
-      showSettings: true, settingsTabRequest: 'api', reusedTaskApiProfileId: null,
-      tasks: [], agentConversations: [], dismissedPresetProviderIds: [], appMode: 'gallery',
-    })
-    container = document.createElement('div')
-    document.body.append(container)
-    root = createRoot(container)
-    act(() => root.render(<SettingsModal />))
-  })
+    const checkTabSizers = () => {
+      for (const tab of container.querySelectorAll('nav button')) {
+        const sizer = tab.querySelector('[data-sizer]')
+        expect(sizer?.getAttribute('data-sizer')).toBe(tab.textContent)
+        expect(sizer?.getAttribute('aria-hidden')).toBe('true')
+        expect(sizer?.classList.contains('font-medium')).toBe(true)
+      }
+    }
+    const clickTab = (label: string) => {
+      const tab = Array.from(container.querySelectorAll('nav button')).find((button) => button.textContent === label) as HTMLButtonElement
+      act(() => tab.click())
+    }
+    const selectLanguage = (language: 'auto' | 'zh-CN' | 'en') => {
+      const languageSection = Array.from(container.querySelectorAll('section')).find((section) => {
+        const heading = section.querySelector('h4')?.textContent
+        return heading === '语言' || heading === 'Language'
+      })!
+      const trigger = languageSection.querySelector<HTMLElement>('.cursor-pointer')!
+      act(() => trigger.click())
+      const option = languageSection.querySelector<HTMLElement>(`[data-option-value="${language}"]`)!
+      act(() => option.click())
+    }
+    const clickButton = (label: string) => {
+      const button = Array.from(container.querySelectorAll('button')).find((item) => item.textContent === label)!
+      act(() => button.click())
+    }
+    const activeName = () => useStore.getState().settings.profiles.find((profile) => profile.id === useStore.getState().settings.activeProfileId)?.name
+    const stockId = initial.settings.profiles[0].id
+    const persistedStock = () => JSON.parse(localStorage.getItem(useStore.persist.getOptions().name!)!).state.settings.profiles.find((profile: { id: string }) => profile.id === stockId)
 
-  afterEach(() => {
+    expect(container.querySelector<HTMLInputElement>('[aria-label="配置名称"]')?.value).toBe('默认')
+    checkTabSizers()
+    clickTab('外观配置')
+    expect(container.querySelector('select')).toBeNull()
+    selectLanguage('en')
+    expect(useStore.getState().settings.language).toBe('en')
+    expect(container.querySelector('h3')?.textContent).toBe('Settings')
+    checkTabSizers()
+
+    clickTab('API configuration')
+    let name = container.querySelector<HTMLInputElement>('[aria-label="Configuration name"]')!
+    const edit = (input: HTMLInputElement, value: string) => act(() => {
+      input.focus()
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value)
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+      input.blur()
+    })
+    expect(name.value).toBe('Default')
+    act(() => {
+      name.focus()
+      name.blur()
+    })
+    expect(activeName()).toBe('默认')
+    expect(persistedStock()).toMatchObject({ id: stockId, name: '默认' })
+    edit(container.querySelector<HTMLInputElement>('[aria-label="API URL"]')!, 'https://configured.example.com/v1')
+    expect(persistedStock()).toMatchObject({ name: '默认', baseUrl: 'https://configured.example.com/v1' })
+    expect(name.value).toBe('Default')
+    const provider = Array.from(container.querySelectorAll<HTMLElement>('.cursor-pointer')).find((element) => element.textContent === 'OpenAI-compatible API')
+    expect(provider).toBeDefined()
+    act(() => provider!.click())
+    expect(container.querySelector('[data-option-value="bytedance"]')?.textContent).toContain('ByteDance')
+    expect(container.querySelector('[data-option-value="sb2api-async"]')?.textContent).toContain('sub2api (async)')
+
+    act(() => container.querySelector<HTMLElement>('[aria-label="Duplicate configuration “Default”"]')!.click())
+    expect(activeName()).toBe('Default (Copy)')
+    expect(persistedStock()).toMatchObject({ id: stockId, name: '默认' })
+    clickButton('Default (Copy)OpenAI')
+    clickButton('Create configuration')
+    name = container.querySelector<HTMLInputElement>('[aria-label="Configuration name"]')!
+    expect(activeName()).toBe('新配置')
+
+    expect(name.value).toBe('New configuration')
+    edit(container.querySelector<HTMLInputElement>('input[type="password"]')!, 'test-key')
+    expect(name.value).toBe('New configuration')
+    expect(useStore.getState().settings.profiles.find((profile) => profile.id === useStore.getState().settings.activeProfileId)).toMatchObject({
+      name: '新配置', apiKey: 'test-key',
+    })
+    edit(name, '我的配置')
+    expect(activeName()).toBe('我的配置')
+    act(() => container.querySelector<HTMLElement>('[aria-label="Duplicate configuration “我的配置”"]')!.click())
+    expect(activeName()).toBe('我的配置 (Copy)')
+    edit(name, '')
+    expect(activeName()).toBe('新配置')
+
+    clickTab('Appearance')
+    selectLanguage('zh-CN')
+    expect(useStore.getState().settings.language).toBe('zh-CN')
+    expect(container.querySelector('h3')?.textContent).toBe('设置')
+    clickTab('API 配置')
+    clickButton('新配置OpenAI')
+    clickButton('创建新配置')
+    expect(activeName()).toBe('新配置')
+    act(() => container.querySelector<HTMLElement>('[aria-label="复制一份配置「新配置」"]')!.click())
+    expect(activeName()).toBe('新配置（复制）')
+    expect(persistedStock()).toMatchObject({ id: stockId, name: '默认' })
+  } finally {
     act(() => root.unmount())
     container.remove()
+    useStore.setState(initial, true)
+    localStorage.clear()
     vi.unstubAllGlobals()
-    vi.unstubAllEnvs()
-    vi.restoreAllMocks()
-    window.localStorage.clear()
-  })
-
-  const clickTab = (label: string) => {
-    const tab = [...document.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((el) => el.textContent === label)!
-    act(() => tab.click())
   }
-  const selectModel = (label: string, model: string) => {
-    act(() => document.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!.click())
-    const option = [...document.querySelectorAll<HTMLButtonElement>('[role="option"]')].find((el) => el.title === model)!
-    act(() => option.click())
-  }
-  const selectProvider = (currentLabel: string, provider: string) => {
-    const trigger = [...document.querySelectorAll<HTMLSpanElement>('[role="tabpanel"] span')].find((el) => el.textContent === currentLabel)!.parentElement!
-    act(() => trigger.click())
-    act(() => document.querySelector<HTMLElement>(`[data-option-value="${provider}"]`)!.click())
-  }
-
-  it('shows one API entry with three purpose tabs and only one credentials form', () => {
-    expect([...document.querySelectorAll('nav button')].map((el) => el.textContent?.trim())).toEqual(['API 配置', '习惯配置', '数据管理', '关于'])
-    expect([...document.querySelectorAll('[role="tab"]')].map((el) => el.textContent)).toEqual(['全局配置', '画廊配置', 'Agent 配置'])
-    expect(document.querySelectorAll('input[aria-label="API Key"]')).toHaveLength(1)
-    expect(document.querySelector('input[aria-label="API URL"]')).not.toBeNull()
-    clickTab('画廊配置')
-    expect(document.querySelector('input[aria-label="API Key"]')).toBeNull()
-    expect(document.querySelector('button[aria-label="选择画廊生图模型"]')?.textContent).toContain('gpt-image-2')
-    expect(document.querySelector('button[aria-label="选择 Agent 对话模型"]')).toBeNull()
-  })
-
-  it('shows only the API Key and onboarding actions before advanced options are expanded', () => {
-    act(() => root.render(<SettingsModal onboarding />))
-
-    expect(document.querySelector('[role="tabpanel"]')?.getAttribute('aria-label')).toBe('全局配置')
-    expect(document.querySelector('nav')).toBeNull()
-    expect(document.querySelector('[role="tablist"]')).toBeNull()
-    expect(document.body.textContent).not.toContain('当前配置')
-    expect(document.querySelectorAll('input')).toHaveLength(1)
-    expect(document.querySelector('button[aria-label="API Key 高级选项"]')).toBeNull()
-    expect([...document.querySelectorAll('button')].filter((el) => el.textContent?.trim() === '高级选项')).toHaveLength(1)
-    expect(document.querySelector('input[aria-label="API Key"]')).not.toBeNull()
-    expect(document.querySelector('input[aria-label="API URL"]')).toBeNull()
-    expect(document.querySelector('button[aria-label="API 代理"]')).toBeNull()
-    expect(document.querySelector('button[aria-label="Codex CLI 兼容模式"]')).toBeNull()
-    expect(document.querySelector('button[aria-label="流式传输"]')).toBeNull()
-    expect(document.body.textContent).not.toContain('服务商类型')
-    expect(document.body.textContent).not.toContain('请求超时 (秒)')
-    expect([...document.querySelectorAll('button')].map((el) => el.textContent?.trim())).toEqual(expect.arrayContaining(['高级选项', '保存并开始', '稍后设置']))
-    expect(document.querySelector('a[href="https://docs.mhenwa.cc/image-playground-intro/"]')?.textContent).toBe('详细配置查看手册')
-  })
-
-  it('reveals all global settings in advanced onboarding options and can collapse them again', () => {
-    vi.stubEnv('VITE_API_PROXY_AVAILABLE', 'true')
-    act(() => root.render(<SettingsModal onboarding />))
-    const advanced = document.querySelector<HTMLButtonElement>('button[aria-controls="api-connection-advanced"]')!
-    expect(advanced.getAttribute('aria-expanded')).toBe('false')
-
-    act(() => advanced.click())
-    expect(advanced.getAttribute('aria-expanded')).toBe('true')
-    expect(advanced.textContent).toBe('高级选项')
-    expect(document.body.textContent).toContain('配置名称')
-    expect(document.body.textContent).toContain('服务商类型')
-    expect(document.querySelector('input[aria-label="API URL"]')).not.toBeNull()
-    expect(document.querySelector('button[aria-label="API 代理"]')).not.toBeNull()
-    expect(document.querySelector('button[aria-label="Codex CLI 兼容模式"]')).not.toBeNull()
-    expect(document.querySelector('button[aria-label="流式传输"]')).not.toBeNull()
-    expect(document.body.textContent).toContain('请求超时 (秒)')
-    expect(document.querySelector('input[type="number"]')).not.toBeNull()
-    expect(document.querySelectorAll('input[aria-label="API Key"]')).toHaveLength(1)
-    expect(document.querySelectorAll('input[aria-label="生图 API Key"]')).toHaveLength(1)
-    expect(document.querySelectorAll('input[aria-label="对话 API Key"]')).toHaveLength(1)
-    expect(document.querySelector('#api-connection-advanced input[aria-label="生图 API Key"]')).not.toBeNull()
-    expect([...document.querySelectorAll('button')].filter((el) => el.textContent?.trim() === '高级选项')).toHaveLength(1)
-
-    act(() => advanced.click())
-    expect(advanced.getAttribute('aria-expanded')).toBe('false')
-    expect(document.querySelectorAll('input')).toHaveLength(1)
-    expect(document.querySelector('input[aria-label="API URL"]')).toBeNull()
-    expect(document.querySelector('button[aria-label="API 代理"]')).toBeNull()
-    expect(document.querySelector('button[aria-label="Codex CLI 兼容模式"]')).toBeNull()
-    expect(document.querySelector('button[aria-label="流式传输"]')).toBeNull()
-    expect(document.querySelector('input[aria-label="生图 API Key"]')).toBeNull()
-    expect(document.querySelector('input[aria-label="对话 API Key"]')).toBeNull()
-  })
-
-  it('saves an onboarding API Key without requiring blur and closes the modal', () => {
-    const onClose = vi.fn()
-    act(() => useStore.setState({ showSettings: false }))
-    const settings = useStore.getState().settings
-    act(() => useStore.setState({
-      settings: normalizeSettings({ ...settings, profiles: settings.profiles.map((profile) => ({ ...profile, apiKey: '' })) }),
-      showSettings: true,
-    }))
-    act(() => root.render(<SettingsModal onboarding onOnboardingClose={onClose} />))
-    const input = document.querySelector<HTMLInputElement>('input[aria-label="API Key"]')!
-    expect(input.value).toBe('')
-
-    act(() => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'onboarding-test-key')
-      input.dispatchEvent(new Event('input', { bubbles: true }))
-    })
-    const save = [...document.querySelectorAll<HTMLButtonElement>('button')].find((el) => el.textContent?.trim() === '保存并开始')!
-    act(() => save.click())
-
-    expect(useStore.getState().settings.profiles[0]).toMatchObject({ baseUrl: 'https://example.com/v1', apiKey: 'onboarding-test-key' })
-    expect(getGalleryApiProfile(useStore.getState().settings).apiKey).toBe('onboarding-test-key')
-    expect(getAgentTextApiProfile(useStore.getState().settings)?.apiKey).toBe('onboarding-test-key')
-    const saved = JSON.parse(window.localStorage.getItem('gpt-image-playground')!)
-    expect(saved.state.settings.profiles[0].apiKey).toBe('onboarding-test-key')
-    expect(useStore.getState().showSettings).toBe(false)
-    expect(onClose).toHaveBeenCalledOnce()
-    expect(document.querySelector('input[aria-label="API Key"]')).toBeNull()
-  })
-
-  it('expands a borderless purpose-key form, masks values and saves both without a common key', () => {
-    act(() => useStore.setState({ showSettings: false }))
-    const settings = useStore.getState().settings
-    act(() => useStore.setState({ settings: normalizeSettings({ ...settings, profiles: settings.profiles.map((profile) => ({ ...profile, apiKey: '' })) }), showSettings: true, appMode: 'agent' }))
-    act(() => root.render(<SettingsModal onboarding />))
-    const advanced = document.querySelector<HTMLButtonElement>('button[aria-controls="api-connection-advanced"]')!
-    expect(advanced.className).not.toContain('border')
-    expect(advanced.className).toContain('font-normal')
-    expect(advanced.getAttribute('aria-expanded')).toBe('false')
-    expect(document.querySelector('input[aria-label="生图 API Key"]')).toBeNull()
-    act(() => advanced.click())
-    const image = document.querySelector<HTMLInputElement>('input[aria-label="生图 API Key"]')!
-    const text = document.querySelector<HTMLInputElement>('input[aria-label="对话 API Key"]')!
-    expect(image.type).toBe('password')
-    expect(text.type).toBe('password')
-    for (const [input, value] of [[image, 'image-only-key'], [text, 'text-only-key']] as const) {
-      act(() => {
-        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value)
-        input.dispatchEvent(new Event('input', { bubbles: true }))
-      })
-    }
-    const common = document.querySelector<HTMLInputElement>('input[aria-label="API Key"]')!
-    expect(common.disabled).toBe(true)
-    expect(common.type).toBe('text')
-    expect(common.value).toBe('已在高级选项中单独设置生图与对话API')
-    expect(document.querySelector('button[aria-label="显示 API Key"]')).toBeNull()
-    act(() => advanced.click())
-    expect(common.disabled).toBe(true)
-    expect(document.querySelector('input[aria-label="生图 API Key"]')).toBeNull()
-    act(() => advanced.click())
-    const reopenedImage = document.querySelector<HTMLInputElement>('input[aria-label="生图 API Key"]')!
-    const reopenedText = document.querySelector<HTMLInputElement>('input[aria-label="对话 API Key"]')!
-    expect(reopenedImage.value).toBe('image-only-key')
-    expect(reopenedText.value).toBe('text-only-key')
-    act(() => document.querySelector<HTMLButtonElement>('button[aria-label="显示生图 API Key"]')!.click())
-    expect(reopenedImage.type).toBe('text')
-    expect(reopenedText.type).toBe('password')
-    const save = [...document.querySelectorAll<HTMLButtonElement>('button')].find((el) => el.textContent?.trim() === '保存并开始')!
-    expect(save.disabled).toBe(false)
-    act(() => save.click())
-    expect(useStore.getState().settings.profiles[0]).toMatchObject({ apiKey: '', imageApiKey: 'image-only-key', textApiKey: 'text-only-key' })
-    expect(getGalleryApiProfile(useStore.getState().settings).apiKey).toBe('image-only-key')
-    expect(getAgentTextApiProfile(useStore.getState().settings)?.apiKey).toBe('text-only-key')
-    act(() => useStore.setState({ showSettings: true }))
-    expect(document.querySelector<HTMLButtonElement>('button[aria-controls="api-connection-advanced"]')?.getAttribute('aria-expanded')).toBe('false')
-    act(() => document.querySelector<HTMLButtonElement>('button[aria-controls="api-connection-advanced"]')!.click())
-    expect(document.querySelector<HTMLInputElement>('input[aria-label="生图 API Key"]')?.type).toBe('password')
-  })
-
-  it('locks the common Key only when both purpose Keys are filled and restores its saved value when one is cleared', () => {
-    const common = document.querySelector<HTMLInputElement>('input[aria-label="API Key"]')!
-    act(() => document.querySelector<HTMLButtonElement>('button[aria-label="API Key 高级选项"]')!.click())
-    const image = document.querySelector<HTMLInputElement>('input[aria-label="生图 API Key"]')!
-    const text = document.querySelector<HTMLInputElement>('input[aria-label="对话 API Key"]')!
-    act(() => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(image, 'image-only-key')
-      image.dispatchEvent(new Event('input', { bubbles: true }))
-    })
-    expect(common.disabled).toBe(false)
-    expect(common.value).toBe('test-only-key')
-    act(() => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(text, 'text-only-key')
-      text.dispatchEvent(new Event('input', { bubbles: true }))
-    })
-    expect(common.disabled).toBe(true)
-    expect(common.value).toBe('已在高级选项中单独设置生图与对话API')
-    act(() => common.dispatchEvent(new FocusEvent('focusout', { bubbles: true })))
-    expect(useStore.getState().settings.profiles[0].apiKey).toBe('test-only-key')
-    act(() => document.querySelector<HTMLButtonElement>('button[aria-label="API Key 高级选项"]')!.click())
-    expect(common.disabled).toBe(true)
-    act(() => document.querySelector<HTMLButtonElement>('button[aria-label="API Key 高级选项"]')!.click())
-    const restoredText = document.querySelector<HTMLInputElement>('input[aria-label="对话 API Key"]')!
-    act(() => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(restoredText, '   ')
-      restoredText.dispatchEvent(new Event('input', { bubbles: true }))
-    })
-    expect(common.disabled).toBe(false)
-    expect(common.type).toBe('password')
-    expect(common.value).toBe('test-only-key')
-    expect(document.querySelector('button[aria-label="显示 API Key"]')).not.toBeNull()
-  })
-
-  it('allows postponing onboarding setup', () => {
-    const onClose = vi.fn()
-    act(() => root.render(<SettingsModal onboarding onOnboardingClose={onClose} />))
-    const later = [...document.querySelectorAll<HTMLButtonElement>('button')].find((el) => el.textContent?.trim() === '稍后设置')!
-    act(() => later.click())
-
-    expect(useStore.getState().showSettings).toBe(false)
-    expect(onClose).toHaveBeenCalledOnce()
-    expect(document.querySelector('input[aria-label="API Key"]')).toBeNull()
-  })
-
-  it('switches onboarding services in advanced options and keeps their Keys separate', () => {
-    act(() => root.render(null))
-    const first = useStore.getState().settings.profiles[0]
-    const second = createDefaultOpenAIProfile({ id: 'mhenwa-chatgpt2api', name: 'ChatGPT2API 图片服务', baseUrl: 'https://image2.mhenwa.cc/v1', apiKey: '' })
-    act(() => useStore.setState({ settings: normalizeSettings({ ...useStore.getState().settings, profiles: [first, second] }) }))
-    act(() => root.render(<SettingsModal onboarding />))
-    expect(document.querySelector('select[aria-label="API 服务"]')).toBeNull()
-    const advanced = document.querySelector<HTMLButtonElement>('button[aria-controls="api-connection-advanced"]')!
-    act(() => advanced.click())
-    const services = document.querySelector<HTMLSelectElement>('select[aria-label="API 服务"]')!
-    expect([...services.options].map((option) => option.value)).toEqual([first.id, second.id])
-    act(() => {
-      services.value = second.id
-      services.dispatchEvent(new Event('change', { bubbles: true }))
-    })
-    const input = document.querySelector<HTMLInputElement>('input[aria-label="API Key"]')!
-    expect(input.value).toBe('')
-    expect(document.querySelector<HTMLInputElement>('input[aria-label="API URL"]')?.value).toBe(second.baseUrl)
-    act(() => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'chatgpt2api-test-key')
-      input.dispatchEvent(new Event('input', { bubbles: true }))
-    })
-    const save = [...document.querySelectorAll<HTMLButtonElement>('button')].find((el) => el.textContent?.trim() === '保存并开始')!
-    act(() => save.click())
-    const settings = useStore.getState().settings
-    expect(settings.activeProfileId).toBe(second.id)
-    expect(settings.profiles.find((profile) => profile.id === first.id)?.apiKey).toBe(first.apiKey)
-    expect(settings.profiles.find((profile) => profile.id === second.id)?.apiKey).toBe('chatgpt2api-test-key')
-    expect(getGalleryApiProfile(settings)).toMatchObject({ baseUrl: second.baseUrl, apiKey: 'chatgpt2api-test-key' })
-  })
-
-  it('returns to global settings when onboarding starts from the Agent tab', () => {
-    clickTab('Agent 配置')
-    expect(document.querySelector('button[aria-label="选择 Agent 对话模型"]')).not.toBeNull()
-
-    act(() => root.render(<SettingsModal onboarding />))
-    expect(document.querySelector('[role="tabpanel"]')?.getAttribute('aria-label')).toBe('全局配置')
-    expect(document.querySelector('input[aria-label="API Key"]')).not.toBeNull()
-    expect(document.querySelector('button[aria-label="选择 Agent 对话模型"]')).toBeNull()
-    expect(document.querySelector('[role="tablist"]')).toBeNull()
-  })
-
-  it('changing gallery models does not change either Agent model or credentials', () => {
-    clickTab('画廊配置')
-    selectModel('选择画廊生图模型', 'gpt-image-2.5')
-    const settings = useStore.getState().settings
-    expect(getGalleryApiProfile(settings)).toMatchObject({ apiMode: 'images', model: 'gpt-image-2.5', apiKey: 'test-only-key' })
-    expect(getAgentTextApiProfile(settings)).toMatchObject({ apiMode: 'responses', model: 'gpt-5.6-sol', apiKey: 'test-only-key' })
-    expect(getAgentImageApiProfile(settings)?.model).toBe('gpt-image-2.5')
-    expect(settings.profiles).toHaveLength(1)
-  })
-
-  it('Agent model selections are independent and reasoning is present even with Images gallery', () => {
-    clickTab('Agent 配置')
-    expect(document.querySelector('[role="tabpanel"]')?.textContent).toContain('推理强度')
-    expect(document.querySelector('button[aria-label="网络搜索"]')).not.toBeNull()
-    selectModel('选择 Agent 对话模型', 'gpt-6.1-sol')
-    selectModel('选择 Agent 生图模型', 'gpt-image-2')
-    const settings = useStore.getState().settings
-    expect(settings.agentApiConfigMode).toBe('hybrid')
-    expect(getAgentTextApiProfile(settings)?.model).toBe('gpt-6.1-sol')
-    expect(getAgentImageApiProfile(settings)).toMatchObject({ apiMode: 'images', model: 'gpt-image-2' })
-    expect(getGalleryApiProfile(settings)?.model).toBe('gpt-image-2')
-    expect(settings.profiles[0].usage?.agent?.imageModel).toBe('gpt-image-2')
-  })
-
-  it('maps legacy Agent settings requests into the API Agent subtab', () => {
-    act(() => useStore.setState({ settingsTabRequest: 'agent' }))
-    expect(document.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe('Agent 配置')
-    expect(document.querySelector('button[aria-label="选择 Agent 对话模型"]')).not.toBeNull()
-    expect([...document.querySelectorAll('nav button')].some((el) => el.textContent?.trim() === 'Agent 配置')).toBe(false)
-  })
-
-  it('disabling Agent preserves the gallery and can reopen the same purpose tab', () => {
-    clickTab('Agent 配置')
-    const modeButton = [...document.querySelectorAll<HTMLSpanElement>('[role="tabpanel"] span')].find((el) => el.textContent === '混合（推荐）')!.parentElement!
-    act(() => modeButton.click())
-    act(() => document.querySelector<HTMLElement>('[data-option-value="off"]')!.click())
-    expect(useStore.getState().settings.agentApiConfigMode).toBe('off')
-    expect(document.querySelector<HTMLButtonElement>('button[aria-label="选择 Agent 对话模型"]')!.disabled).toBe(true)
-    clickTab('画廊配置')
-    expect(document.querySelector<HTMLButtonElement>('button[aria-label="选择画廊生图模型"]')!.disabled).toBe(false)
-    expect(getGalleryApiProfile(useStore.getState().settings).apiMode).toBe('images')
-    act(() => useStore.setState({ showSettings: false }))
-    act(() => useStore.setState({ showSettings: true, settingsTabRequest: 'agent' }))
-    expect(document.querySelector<HTMLButtonElement>('button[aria-label="选择 Agent 对话模型"]')!.disabled).toBe(true)
-  })
-
-  it('creates a new service with Images gallery and hybrid Agent defaults', () => {
-    act(() => document.querySelector<HTMLButtonElement>('button[title="Shared API"]')!.click())
-    const add = [...document.querySelectorAll<HTMLButtonElement>('button')].find((el) => el.textContent?.includes('创建新配置'))!
-    act(() => add.click())
-    const settings = useStore.getState().settings
-    const active = settings.profiles.find((profile) => profile.id === settings.activeProfileId)!
-    expect(settings.profiles).toHaveLength(2)
-    expect(active.usage?.gallery?.apiMode).toBe('images')
-    expect(active.usage?.agent?.mode).toBe('hybrid')
-    expect(document.querySelector('input[aria-label="API Key"]')).not.toBeNull()
-  })
-
-  it('preserves old Responses text and Images model choices when opening the unified settings', () => {
-    const image = createDefaultOpenAIProfile({ id: 'old-image', name: 'Old Images', baseUrl: 'https://same.example/v1', apiKey: 'same-test-key', model: 'gpt-image-2' })
-    const text = createDefaultOpenAIProfile({ id: 'old-response', name: 'Old Response', baseUrl: 'https://same.example/v1', apiKey: 'same-test-key', apiMode: 'responses', model: 'gpt-5.6-terra', imageGenerationModel: 'gpt-image-2.5' })
-    act(() => useStore.setState({ showSettings: false }))
-    act(() => useStore.setState({
-      settings: normalizeSettings({ ...DEFAULT_SETTINGS, profiles: [image, text], activeProfileId: text.id, agentApiConfigMode: 'hybrid', agentTextProfileId: text.id, agentImageProfileId: image.id }),
-      showSettings: true, settingsTabRequest: 'agent',
-    }))
-    expect(document.querySelector('button[aria-label="选择 Agent 对话模型"]')?.textContent).toContain('gpt-5.6-terra')
-    expect(document.querySelector('button[aria-label="选择 Agent 生图模型"]')?.textContent).toContain('gpt-image-2')
-    clickTab('画廊配置')
-    expect(document.querySelector('button[aria-label="选择画廊生图模型"]')?.textContent).toContain('gpt-image-2.5')
-  })
-
-  it('changing and restoring provider types keeps each provider model compatible', () => {
-    selectProvider('OpenAI 兼容接口', 'fal')
-    clickTab('画廊配置')
-    expect(document.querySelector('button[aria-label="选择画廊生图模型"]')?.textContent).toContain('openai/gpt-image')
-    clickTab('Agent 配置')
-    expect(document.querySelector('button[aria-label="选择 Agent 对话模型"]')).toBeNull()
-    expect(document.querySelector('[role="tabpanel"]')?.textContent).toContain('需要支持 Responses API')
-    clickTab('全局配置')
-    selectProvider('fal.ai', 'openai')
-    clickTab('Agent 配置')
-    expect(document.querySelector('button[aria-label="选择 Agent 对话模型"]')?.textContent).toContain('gpt-5.6-sol')
-    expect(document.querySelector('button[aria-label="选择 Agent 生图模型"]')?.textContent).toContain('gpt-image-2.5')
-    clickTab('画廊配置')
-    expect(document.querySelector('button[aria-label="选择画廊生图模型"]')?.textContent).toContain('gpt-image-2')
-  })
-
-  it('shares the effective gallery model instead of the stale legacy profile fields', async () => {
-    clickTab('画廊配置')
-    selectModel('选择画廊生图模型', 'gpt-image-2.5')
-    act(() => document.querySelector<HTMLButtonElement>('button[aria-label="复制导入配置「Shared API」的 URL"]')!.click())
-    expect(document.body.textContent).toContain('不包含 Agent 用途配置')
-    const includeKey = [...document.querySelectorAll<HTMLButtonElement>('button')].find((el) => el.textContent?.trim() === '包含 API Key')!
-    await act(async () => includeKey.click())
-    const url = new URL(vi.mocked(copyTextToClipboard).mock.calls[0][0])
-    expect(url.searchParams.get('apiMode')).toBe('images')
-    expect(url.searchParams.get('model')).toBe('gpt-image-2.5')
-    expect(url.searchParams.get('apiKey')).toBe('test-only-key')
-  })
 })

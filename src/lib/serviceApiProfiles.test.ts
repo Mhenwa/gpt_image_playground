@@ -11,8 +11,8 @@ import {
   normalizeSettings,
   normalizeApiProfile,
   switchApiProfileProvider,
-  DEFAULT_FAL_MODEL,
-} from './apiProfiles'
+  DEFAULT_FAL_MODEL_LIST,
+} from '../providers'
 
 function service() {
   return createDefaultOpenAIProfile({
@@ -32,7 +32,7 @@ describe('service profile request views', () => {
     openai.usage!.agent!.mode = 'native'
     const fal = switchApiProfileProvider(openai, 'fal')
     expect(fal.usage).toBeUndefined()
-    expect(getGalleryApiProfile({ profiles: [fal] })).toMatchObject({ provider: 'fal', apiMode: 'images', model: DEFAULT_FAL_MODEL })
+    expect(getGalleryApiProfile({ profiles: [fal] })).toMatchObject({ provider: 'fal', apiMode: 'images', model: DEFAULT_FAL_MODEL_LIST.split(', ')[0] })
     const restoredFal = normalizeApiProfile(fal)
     const restored = switchApiProfileProvider(restoredFal, 'openai')
     expect(restored.usage).toEqual(openai.usage)

@@ -1,15 +1,19 @@
 import React, { useEffect, useState, useRef } from 'react'
+import { createPortal } from 'react-dom'
+import { getAppLayer, getTopDialog } from '../lib/dialogLayers'
 import { useStore, addImageFromUrl } from '../store'
 import { canCopyImageToClipboard, copyImageSourceToClipboard, getClipboardFailureMessage } from '../lib/clipboard'
-import { downloadImageEntriesAsZip, downloadImageIds, formatExportFileTime, getImageZipEntries } from '../lib/downloadImages'
+import { downloadImageEntriesAsZip, downloadImageIds, formatExportFileTime, getDownloadErrorMessage, getImageZipEntries, notifyDownloadResult } from '../lib/downloadImages'
 import { suppressGlobalClicks } from '../lib/clickSuppression'
 import { ensureImageCached } from '../lib/imageCache'
+import { isIOS } from '../lib/platform'
 import { CopyIcon, DownloadIcon, EditIcon } from './icons'
+import { t, translateError, useLanguage } from '../lib/i18n'
 
 export default function ImageContextMenu() {
-  const [menuInfo, setMenuInfo] = useState<{ src: string; imageId?: string; outputImageIds: string[]; canCopyImage: boolean; x: number; y: number } | null>(null)
+  useLanguage()
+  const [menuInfo, setMenuInfo] = useState<{ layer: Element; src: string; imageId?: string; outputImageIds: string[]; canCopyImage: boolean; x: number; y: number } | null>(null)
   const showToast = useStore((s) => s.showToast)
-  const inputImages = useStore((s) => s.inputImages)
   const setDetailTaskId = useStore((s) => s.setDetailTaskId)
   const setLightboxImageId = useStore((s) => s.setLightboxImageId)
   const setMaskEditorImageId = useStore((s) => s.setMaskEditorImageId)
@@ -26,7 +30,6 @@ export default function ImageContextMenu() {
         if (!imgTarget.src) return
 
         // iOS 触控设备上，放行原生长按菜单（以支持原生保存图片）
-        const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
         const isTouch = window.matchMedia('(pointer: coarse)').matches
         if (isIOS && isTouch) return
 
@@ -36,6 +39,7 @@ export default function ImageContextMenu() {
 
         e.preventDefault()
         setMenuInfo({
+          layer: getTopDialog() ?? getAppLayer(),
           src: imgTarget.src,
           imageId: imgTarget.dataset.imageId,
           outputImageIds: imgTarget.dataset.outputImageIds?.split(',').filter(Boolean) ?? [],
@@ -60,18 +64,33 @@ export default function ImageContextMenu() {
       if (menuRef.current && e.target instanceof Node && menuRef.current.contains(e.target)) {
         return
       }
-      if (e.target instanceof Element && e.target.closest('[data-lightbox-root]')) {
-        window.dispatchEvent(new Event('image-context-menu-dismiss-lightbox-click'))
+      if (menuInfo.layer !== (getTopDialog() ?? getAppLayer())) {
+        setMenuInfo(null)
+        return
       }
-      if (e.type === 'mousedown' || e.type === 'touchstart') suppressGlobalClicks()
+      if (e.type === 'touchstart' && e.target instanceof Element && e.target.closest('[data-lightbox-root]')) {
+        // 收起菜单的触摸不启动全屏手势，也不合成点击。
+        e.stopPropagation()
+        if (e.cancelable) e.preventDefault()
+        else suppressGlobalClicks()
+      } else if (e.type === 'mousedown' || e.type === 'touchstart') {
+        suppressGlobalClicks()
+      }
       setMenuInfo(null)
     }
+    const unsubscribe = useStore.subscribe((state, prev) => {
+      if (state.appMode !== prev.appMode || state.detailTaskId !== prev.detailTaskId
+        || state.detailTaskImageIndex !== prev.detailTaskImageIndex || state.lightboxImageId !== prev.lightboxImageId) {
+        setMenuInfo(null)
+      }
+    })
     window.addEventListener('mousedown', close, { capture: true })
-    window.addEventListener('touchstart', close, { capture: true })
+    window.addEventListener('touchstart', close, { capture: true, passive: false })
     window.addEventListener('wheel', close, { capture: true })
     window.addEventListener('scroll', close, { capture: true })
     window.addEventListener('resize', close)
     return () => {
+      unsubscribe()
       window.removeEventListener('mousedown', close, { capture: true })
       window.removeEventListener('touchstart', close, { capture: true })
       window.removeEventListener('wheel', close, { capture: true })
@@ -92,10 +111,10 @@ export default function ImageContextMenu() {
     setMenuInfo(null)
     try {
       await copyImageSourceToClipboard(getOriginalImageSrc())
-      showToast('图片已复制', 'success')
+      showToast(t('imageContextMenu.imageCopied'), 'success')
     } catch (err) {
       console.error(err)
-      showToast(getClipboardFailureMessage('复制失败', err), 'error')
+      showToast(getClipboardFailureMessage(t('common.copyFailed'), err), 'error')
     }
   }
 
@@ -121,14 +140,10 @@ export default function ImageContextMenu() {
       }
 
       const result = await downloadImageIds([imageId || src], fileNameBase)
-      if (result.successCount === 0) {
-        showToast('下载失败', 'error')
-      } else {
-        showToast('下载成功', 'success')
-      }
+      notifyDownloadResult(result, showToast, t('common.downloadComplete'))
     } catch (err) {
       console.error(err)
-      showToast('下载失败', 'error')
+      showToast(getDownloadErrorMessage(err), 'error')
     }
   }
 
@@ -156,26 +171,16 @@ export default function ImageContextMenu() {
       const result = settings.zipDownloadRoutes.includes('image-context-menu-all')
         ? await downloadImageEntriesAsZip(getImageZipEntries(outputImageIds, fileNameBase), fileNameBase)
         : await downloadImageIds(outputImageIds, fileNameBase)
-      if (result.successCount === 0) {
-        showToast('下载失败', 'error')
-      } else if (result.failCount > 0) {
-        showToast(`部分下载失败：成功 ${result.successCount}，失败 ${result.failCount}`, 'error')
-      } else {
-        showToast(result.successCount > 1 ? `下载成功：${result.successCount} 张图片` : '下载成功', 'success')
-      }
+      notifyDownloadResult(result, showToast)
     } catch (err) {
       console.error(err)
-      showToast('下载失败', 'error')
+      showToast(getDownloadErrorMessage(err), 'error')
     }
   }
 
   const handleEdit = async (e: React.MouseEvent) => {
     e.stopPropagation()
     setMenuInfo(null)
-    if (inputImages.length >= 16) {
-      showToast('参考图数量已达上限（16 张），无法继续添加', 'error')
-      return
-    }
 
     try {
       const src = await getOriginalImageSrc()
@@ -183,68 +188,69 @@ export default function ImageContextMenu() {
       setDetailTaskId(null)
       setLightboxImageId(null)
       setMaskEditorImageId(null)
-      showToast('已加入参考图', 'success')
+      showToast(t('imageContextMenu.addedToReferenceImages'), 'success')
     } catch (err) {
       console.error(err)
-      showToast(`加入参考图失败：${err instanceof Error ? err.message : String(err)}`, 'error')
+      showToast(t('imageContextMenu.couldNotAddReferenceImage', { detail: translateError(err) }), 'error')
     }
   }
 
   // 保证菜单在视口内
   let left = menuInfo.x
   let top = menuInfo.y
-  const MENU_WIDTH = 120
   const showDownloadAll = menuInfo.outputImageIds.length > 1
+  const MENU_WIDTH = showDownloadAll ? 160 : 140
   const menuItemCount = (menuInfo.canCopyImage ? 1 : 0) + 1 + (showDownloadAll ? 1 : 0) + 1
-  const MENU_HEIGHT = menuItemCount * 32 + 32
+  const MENU_HEIGHT = menuItemCount * 36 + 16
 
   if (left + MENU_WIDTH > window.innerWidth) {
-    left -= MENU_WIDTH
+    left = Math.max(8, left - MENU_WIDTH)
   }
   if (top + MENU_HEIGHT > window.innerHeight) {
-    top -= MENU_HEIGHT
+    top = Math.max(8, top - MENU_HEIGHT)
   }
 
-  return (
+  return createPortal(
     <div
       ref={menuRef}
-      className="fixed z-[9999] bg-white dark:bg-gray-800 rounded-lg shadow-xl border border-gray-100 dark:border-gray-700 py-1 w-[120px] overflow-hidden animate-fade-in"
+      className="fixed z-[9999] bg-popover rounded-lg shadow-xl border border-line py-1 min-w-[120px] w-max overflow-hidden animate-fade-in"
       style={{ left, top }}
       onContextMenu={(e) => e.preventDefault()}
     >
       {menuInfo.canCopyImage && (
         <button
           onClick={handleCopy}
-          className="w-full px-4 py-2 text-left text-sm text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700/50 flex items-center gap-2 transition-colors"
+          className="w-full whitespace-nowrap px-4 py-2 text-left text-sm text-fg-body hover:bg-fill flex items-center gap-2 transition-colors"
         >
           <CopyIcon className="w-4 h-4 flex-shrink-0" />
-          复制
+          {t('common.copy')}
         </button>
       )}
       <button
         onClick={handleDownload}
-        className="w-full px-4 py-2 text-left text-sm text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700/50 flex items-center gap-2 transition-colors"
+        className="w-full whitespace-nowrap px-4 py-2 text-left text-sm text-fg-body hover:bg-fill flex items-center gap-2 transition-colors"
       >
         <DownloadIcon className="w-4 h-4 flex-shrink-0" />
-        下载
+        {t('common.download')}
       </button>
       {showDownloadAll && (
         <button
           onClick={handleDownloadAll}
-          className="w-full px-4 py-2 text-left text-sm text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700/50 flex items-center gap-2 transition-colors"
+          className="w-full whitespace-nowrap px-4 py-2 text-left text-sm text-fg-body hover:bg-fill flex items-center gap-2 transition-colors"
         >
           <DownloadIcon className="w-4 h-4 flex-shrink-0" />
-          下载全部
+          {t('common.downloadAll')}
         </button>
       )}
       <button
         onClick={handleEdit}
-        className="w-full px-4 py-2 text-left text-sm text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700/50 flex items-center gap-2 transition-colors"
+        className="w-full whitespace-nowrap px-4 py-2 text-left text-sm text-fg-body hover:bg-fill flex items-center gap-2 transition-colors"
       >
         <EditIcon className="w-4 h-4 flex-shrink-0" />
-        编辑
+        {t('common.edit')}
       </button>
-    </div>
+    </div>,
+    menuInfo.layer,
   )
 }
 

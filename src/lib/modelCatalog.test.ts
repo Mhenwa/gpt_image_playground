@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createDefaultOpenAIProfile } from './apiProfiles'
+import { createDefaultOpenAIProfile } from '../providers'
 import { readClientDevProxyConfig } from './devProxy'
 import { fetchModelCatalog } from './modelCatalog'
 
@@ -38,7 +38,7 @@ describe('fetchModelCatalog', () => {
 
   it('uses the configured development proxy prefix', async () => {
     vi.mocked(readClientDevProxyConfig).mockReturnValue({
-      enabled: true, prefix: '/custom-proxy', target: 'https://api.example.com/v1', changeOrigin: true, secure: true,
+      enabled: true, newApiRoot: 'https://api.example.com', prefix: '/custom-proxy', target: 'https://api.example.com/v1', changeOrigin: true, secure: true,
     })
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('[]'))
 

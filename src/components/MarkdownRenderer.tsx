@@ -1,6 +1,7 @@
-import { memo, useEffect, useState } from 'react'
-import type { Components, MathPlugin, StreamdownTranslations } from 'streamdown'
+import { memo, useEffect, useState, type ComponentProps } from 'react'
+import type { Components, ExtraProps, MathPlugin } from 'streamdown'
 import type { Components as ReactMarkdownComponents } from 'react-markdown'
+import { t, useLanguage } from '../lib/i18n'
 
 type MarkdownRendererProps = {
   content: string
@@ -26,6 +27,24 @@ type MarkdownRendererState =
 
 const allowedUrlProtocols = new Set(['http:', 'https:', 'mailto:', 'tel:'])
 
+// streamdown 2.5 的图片组件自带下载按钮且没有关闭选项，这里渲染为普通图片；src 已经过 urlTransform 与 sanitize 处理
+function MarkdownImage({ node: _node, src, onError, ...props }: ComponentProps<'img'> & ExtraProps) {
+  useLanguage()
+  const [failedSrc, setFailedSrc] = useState<typeof src>()
+  if (!src) return null
+  if (failedSrc === src) return <span className="text-muted-foreground text-xs italic">{t('markdownRenderer.imageUnavailable')}</span>
+  return (
+    <img
+      {...props}
+      src={src}
+      onError={(event) => {
+        setFailedSrc(src)
+        onError?.(event)
+      }}
+    />
+  )
+}
+
 function safeUrl(url: string) {
   try {
     const parsed = new URL(url, window.location.origin)
@@ -49,6 +68,7 @@ const markdownComponents: Components = {
       </a>
     )
   },
+  img: MarkdownImage,
 }
 
 const legacyMarkdownComponents: ReactMarkdownComponents = {
@@ -68,29 +88,6 @@ const legacyMarkdownComponents: ReactMarkdownComponents = {
   },
 }
 
-const translations: Partial<StreamdownTranslations> = {
-  copied: '已复制',
-  copyCode: '复制代码',
-  copyLink: '复制链接',
-  copyTable: '复制表格',
-  copyTableAsCsv: '复制为 CSV',
-  copyTableAsMarkdown: '复制为 Markdown',
-  copyTableAsTsv: '复制为 TSV',
-  downloadFile: '下载文件',
-  downloadImage: '下载图片',
-  downloadTable: '下载表格',
-  downloadTableAsCsv: '下载为 CSV',
-  downloadTableAsMarkdown: '下载为 Markdown',
-  externalLinkWarning: '即将打开外部链接',
-  imageNotAvailable: '图片不可用',
-  openExternalLink: '打开外部链接',
-  openLink: '打开链接',
-  tableFormatCsv: 'CSV',
-  tableFormatMarkdown: 'Markdown',
-  tableFormatTsv: 'TSV',
-  viewFullscreen: '全屏查看',
-}
-
 const canLoadStreamdown = (() => {
   try {
     new RegExp('(?<=a)b')
@@ -102,6 +99,8 @@ const canLoadStreamdown = (() => {
 
 let streamdownPromise: Promise<MarkdownRendererState> | null = null
 let legacyMarkdownPromise: Promise<MarkdownRendererState> | null = null
+// 加载完成后新挂载的组件直接用它渲染，不再先显示一帧原文
+let loadedRenderer: MarkdownRendererState | null = null
 
 function loadLegacyMarkdown() {
   legacyMarkdownPromise ??= Promise.all([import('react-markdown'), import('remark-gfm')])
@@ -121,8 +120,15 @@ function loadLegacyMarkdown() {
 }
 
 function loadMarkdownRenderer() {
-  if (!canLoadStreamdown) return loadLegacyMarkdown()
+  return (canLoadStreamdown ? loadStreamdown() : loadLegacyMarkdown()).then((next) => (loadedRenderer = next))
+}
 
+/** 渲染库较大，不放进首屏；页面空闲时预加载，打开公告、更新日志或 Agent 对话时可以直接渲染 */
+export function preloadMarkdownRenderer() {
+  void loadMarkdownRenderer()
+}
+
+function loadStreamdown() {
   streamdownPromise ??= Promise.all([
     import('streamdown'),
     import('@streamdown/math'),
@@ -145,12 +151,12 @@ function loadMarkdownRenderer() {
   return streamdownPromise!
 }
 
-function PlainTextMarkdown({ content, className = '' }: MarkdownRendererProps) {
+function PlainTextMarkdown({ content, className = '', hidden = false }: MarkdownRendererProps & { hidden?: boolean }) {
   return (
     <div
       className={`markdown-renderer ${className}`.trim()}
       dir="auto"
-      style={{ whiteSpace: 'pre-wrap' }}
+      style={{ whiteSpace: 'pre-wrap', visibility: hidden ? 'hidden' : undefined }}
     >
       {content}
     </div>
@@ -162,10 +168,15 @@ const MarkdownRenderer = memo(function MarkdownRenderer({
   streaming = false,
   className = '',
 }: MarkdownRendererProps) {
-  const [renderer, setRenderer] = useState<MarkdownRendererState>({ type: 'loading' })
+  useLanguage()
+  const [renderer, setRenderer] = useState<MarkdownRendererState>(() => loadedRenderer ?? { type: 'loading' })
+  const [showRawText, setShowRawText] = useState(false)
 
   useEffect(() => {
+    if (renderer.type !== 'loading') return
     let disposed = false
+    // 渲染库通常很快就能加载完，先隐藏原文并保留占位，加载较慢时再显示原文
+    const timer = setTimeout(() => setShowRawText(true), 300)
 
     loadMarkdownRenderer().then((nextRenderer) => {
       if (!disposed) setRenderer(nextRenderer)
@@ -173,8 +184,9 @@ const MarkdownRenderer = memo(function MarkdownRenderer({
 
     return () => {
       disposed = true
+      clearTimeout(timer)
     }
-  }, [])
+  }, [renderer.type])
 
   if (renderer.type === 'legacy') {
     const { ReactMarkdown, remarkGfm } = renderer.module
@@ -192,11 +204,13 @@ const MarkdownRenderer = memo(function MarkdownRenderer({
   }
 
   if (renderer.type !== 'modern') {
-    return <PlainTextMarkdown content={content} className={className} />
+    return <PlainTextMarkdown content={content} className={className} hidden={renderer.type === 'loading' && !showRawText} />
   }
 
   const StreamdownComponent = renderer.Component
 
+  // 原始 HTML 由 streamdown 默认的 rehype 链（raw → sanitize → harden）清洗，skipHtml 对已解析的 HTML 不起作用。
+  // 不要传入自定义 rehypePlugins（会替换默认链，sanitize 随之失效）或 allowedTags（会放宽 sanitize 白名单）。
   return (
     <StreamdownComponent
       className={`markdown-renderer ${className}`.trim()}
@@ -212,8 +226,25 @@ const MarkdownRenderer = memo(function MarkdownRenderer({
       mode={streaming ? 'streaming' : 'static'}
       parseIncompleteMarkdown={streaming}
       plugins={{ math: renderer.math.math }}
-      skipHtml
-      translations={translations}
+      translations={{
+        copied: t('markdownRenderer.copied'),
+        copyCode: t('markdownRenderer.copyCode'),
+        copyLink: t('markdownRenderer.copyLink'),
+        copyTable: t('markdownRenderer.copyTable'),
+        copyTableAsCsv: t('markdownRenderer.copyTableAsCsv'),
+        copyTableAsMarkdown: t('markdownRenderer.copyTableAsMarkdown'),
+        copyTableAsTsv: t('markdownRenderer.copyTableAsTsv'),
+        downloadFile: t('markdownRenderer.downloadFile'),
+        downloadImage: t('common.downloadImage'),
+        downloadTable: t('markdownRenderer.downloadTable'),
+        downloadTableAsCsv: t('markdownRenderer.downloadTableAsCsv'),
+        downloadTableAsMarkdown: t('markdownRenderer.downloadTableAsMarkdown'),
+        externalLinkWarning: t('markdownRenderer.externalLinkWarning'),
+        imageNotAvailable: t('markdownRenderer.imageNotAvailable'),
+        openExternalLink: t('markdownRenderer.openExternalLink'),
+        openLink: t('markdownRenderer.openLink'),
+        viewFullscreen: t('markdownRenderer.viewFullscreen'),
+      }}
       urlTransform={safeUrl}
     >
       {content}

@@ -1,6 +1,6 @@
 # Mhenwa 定制版
 
-本 fork 基于 [CookSleep/gpt_image_playground](https://github.com/CookSleep/gpt_image_playground) 的 v0.7.14，保留原项目与 MIT 许可。本次定制版本为 `0.7.14-mhenwa.20261201.1`，对应部署补丁 `20261201-01`；保留 `20261003-05` 的 API 设置、Agent 和渐进预览定制。
+本版将 [CookSleep/gpt_image_playground](https://github.com/CookSleep/gpt_image_playground) v0.10.9（002daf8）合入 Mhenwa 定制分支（50456d3），保留原项目与 MIT 许可。当前版本为 0.10.9-mhenwa.20261229.1。
 
 ## 当前定制功能
 
@@ -72,7 +72,7 @@ npm test
 npm run dev
 ```
 
-完整 Docker 部署使用原项目的多阶段构建文件：
+完整 Docker 部署可直接使用项目的多阶段构建文件。
 
 ```sh
 docker build -f deploy/Dockerfile -t gpt-image-playground:mhenwa .
@@ -83,14 +83,16 @@ docker run -d --name gpt-image-playground -p 8080:80 gpt-image-playground:mhenwa
 
 `deploy/Dockerfile` 会设置运行时 Vite 占位符，容器启动时再注入代理与预置配置。不要用缺少占位符的普通静态构建直接替换现有 Docker 部署的资源。
 
-`deploy/Dockerfile.mhenwa` 保留了实际部署的静态补丁配方，依赖已核验的基础镜像、预构建的 `dist` 和只包含 `dist` / `deploy` 的专用构建上下文；它不是完整构建入口。自行部署优先使用上述 `deploy/Dockerfile`。
+生产环境采用 deploy/Dockerfile.mhenwa。构建前在本地按 deploy/Dockerfile 设置相同的 12 个 Vite 占位符，执行 npm run build，再用项目内 esbuild 将 scripts/embedDefaultConfig.ts 打包成 Node ESM 文件 embedDefaultConfig.mjs。构建上下文只包含 dist、该校验脚本以及 deploy 中的生产 Dockerfile、Nginx 模板、环境变量迁移和注入脚本。使用已核验镜像作为基础，传入 BASE_IMAGE、SOURCE_REVISION、BUILD_DATE 和 APP_VERSION 构建参数。Node 仅在容器启动时读取并校验预置，网站由 Nginx 提供服务。
 
-本项目修改完成并通过构建与测试后，默认同步发布到 `https://draw.mhenwa.cc`。部署前核验线上配置并保留可回滚备份，部署后验证网站和本次功能。
+## 生产运行与回滚
 
-当前网站部署在 `43.108.38.169` 的 `/opt/gpt-image-playground`，由 `docker-compose.yml` 中的 `playground` 服务运行。宿主 Nginx 将网站转发到容器的 `127.0.0.1:8788`；本次上线镜像为 `mhenwa/gpt-image-playground:20261003-05`，保留现有环境变量、两个 API 代理和预置配置。Service Worker 缓存标识同步为 `gpt-image-playground-v0.7.14-mhenwa-20261003-05`。回滚资料位于服务器 `/opt/gpt-image-playground/releases/20261003-05`，上一版镜像 `mhenwa/gpt-image-playground:20261003-04` 已保留。
+[生图站](https://draw.mhenwa.cc) 由服务器 43.108.38.169 上的 /opt/gpt-image-playground/docker-compose.yml 管理。服务名为 playground，容器名为 gpt-image-playground，仅绑定 127.0.0.1 的 8788 端口。两个上游的凭据及代理路径相互独立，主代理由 API_PROXY_URL 控制，第二个固定指向 image2.mhenwa.cc。预置 JSON 只读挂载，升级时保留现网配置。
 
-操作手册站 `docs.mhenwa.cc` 部署在 `47.253.162.152`，使用 Material for MkDocs；Markdown 源码位于 `/opt/mkdocs-docs`。具体更新和发布方式见 [文档站更新说明](deploy/docs-site.md)。
+生产部署前先核对当前镜像、配置文件校验值和端口，保存原始 Compose 文件、配置与镜像标识。候选镜像使用另一个回环端口，验证入口资源、预置注入、路由限制和内嵌登录后再替换 playground。不要在部署中重启其他容器或覆盖使用者的本地历史。
 
-运行时仍是静态前端和 Nginx，不新增 Node 或数据库服务。每个浏览器保存自己的设置、图片和历史，不提供共享账号、团队共享画廊或计费后台。
+新版浏览器数据库从 v3 升至 v5，原图和缩略图可用 Blob 存储。已升级的浏览器若需要临时切回旧界面，应使用随本次发布准备的兼容回滚镜像。它能按现有版本打开数据库、解码 Blob，并阻止旧版序列化器覆盖新版持久化设置。兼容回滚期间在新版浏览器中临时修改的设置不会跨页面刷新保存。切回新版后可继续使用原设置。不要通过清空浏览器数据解决版本问题。
 
-本次源码通过 TypeScript / Vite 生产构建及 50 个测试文件、811 项测试。自动测试覆盖大图片事件未闭合时的增量预览、非流式 JSON、单次 URL 下载、异步回调顺序、慢 SSE 超时、取消与截断图片不落库；真实 Chromium 使用慢速模拟上游验证传输结束前已显示部分图片、传输完成后显示完整成图。PNG 和 JPEG 已实测；其他格式是否能提前解码取决于浏览器及格式本身。
+独立站可在「设置 → 云同步」自行启用同步。New API 内嵌会话不使用独立站的设置存储，配置分享和导出备份均不包含内嵌密钥。
+
+操作手册站的维护流程见 [文档站更新说明](deploy/docs-site.md)。

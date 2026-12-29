@@ -9,7 +9,7 @@ import {
   importCustomProviderSettingsFromJson,
   mergePresetImportedSettings,
   normalizeSettings,
-} from './apiProfiles'
+} from '../providers'
 import { buildApiUrl } from './devProxy'
 
 const config = importCustomProviderSettingsFromJson(

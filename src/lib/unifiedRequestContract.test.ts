@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_PARAMS, type ApiProfile, type AppSettings } from '../types'
-import { callImageApi } from './api'
+import { callImageApi } from '../providers'
 import { callAgentConversationTitleApi, callAgentResponsesApi } from './agentApi'
 import { createRequestSettingsForProfile } from './requestSettings'
 import {
@@ -10,7 +10,7 @@ import {
   getAgentTextApiProfile,
   getGalleryApiProfile,
   normalizeSettings,
-} from './apiProfiles'
+} from '../providers'
 
 const TEST_BASE_URL = 'https://unified-api.example/v1'
 const TEST_KEY = 'unified-test-key'
@@ -87,7 +87,7 @@ describe('unified service request contract', () => {
       .mockResolvedValueOnce(jsonResponse({ output: [{ type: 'message', content: [{ type: 'output_text', text: 'Hello' }] }] }))
       .mockResolvedValueOnce(jsonResponse({ output: [{ type: 'message', content: [{ type: 'output_text', text: '<title>Title</title>' }] }] }))
       .mockResolvedValueOnce(jsonResponse({ data: [{ b64_json: 'aW1hZ2U=' }] }))
-    await callAgentResponsesApi({ settings, profile: textProfile, imageProfile, params: DEFAULT_PARAMS, input: 'Hello' })
+    await callAgentResponsesApi({ settings, profile: textProfile, params: DEFAULT_PARAMS, input: 'Hello' })
     await callAgentConversationTitleApi({ settings, profile: textProfile, prompt: 'Hello' })
     await callImageApi({ settings: createRequestSettingsForProfile(settings, imageProfile), prompt: 'A cat', params: DEFAULT_PARAMS, inputImageDataUrls: [] })
 
@@ -176,7 +176,6 @@ describe('unified service request contract', () => {
     const result = await callAgentResponsesApi({
       settings,
       profile: getAgentTextApiProfile(settings)!,
-      imageProfile: getAgentImageApiProfile(settings)!,
       params: DEFAULT_PARAMS,
       input: [{ role: 'user', content: [{ type: 'input_text', text: '你好' }] }],
     })
@@ -212,7 +211,6 @@ describe('unified service request contract', () => {
     await callAgentResponsesApi({
       settings,
       profile: getAgentTextApiProfile(settings)!,
-      imageProfile: getAgentImageApiProfile(settings)!,
       params: DEFAULT_PARAMS,
       input: 'Hello',
     })
@@ -315,7 +313,6 @@ describe('unified service request contract', () => {
     await callAgentResponsesApi({
       settings,
       profile: getAgentTextApiProfile(settings)!,
-      imageProfile: getAgentImageApiProfile(settings)!,
       params: DEFAULT_PARAMS,
       input: 'hello',
     })

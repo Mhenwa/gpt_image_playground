@@ -1,83 +1,218 @@
+import { Trans } from 'react-i18next'
 import {
   DEFAULT_AGENT_MAX_TOOL_ROUNDS,
+  type AgentApiConfigMode,
+  type ApiProfile,
   type AppSettings,
 } from '../../types'
-import { normalizeAgentMaxToolRounds } from '../../lib/apiProfiles'
+import { getEffectiveImageGenerationModel } from '../../domain/image'
+import { isApiProxyAvailable, isApiProxyLocked, readClientDevProxyConfig } from '../../lib/devProxy'
+import { getPresetProfileIds, isPresetConfigOnlyEnabled, isPresetAgentFieldLocked } from '../../lib/presetConfig'
+import { getApiProfileDisplayName } from '../../lib/profileDisplay'
+import { getApiProviderDisplayLabel } from '../../lib/providerDisplay'
+import { DEFAULT_RESPONSES_MODEL, isAgentTextApiProfile } from '../../providers/profileConfig'
+import { findProviderAdapter } from '../../providers/registry'
+import { resolveAgentProfile } from '../../store/settingsSchema'
+import { BoundedNumberInput } from '../BoundedNumberInput'
+import Select from '../Select'
+import { Switch } from '../Switch'
+import { SETTING_NUMBER_SM_CLASS, SETTING_SELECT_SM_CLASS, SETTING_SELECT_WRAPPER_CLASS, SettingRow } from './settingFields'
+import { i18n, t, useLanguage } from '../../lib/i18n'
 
 interface AgentSettingsTabProps {
+  service?: boolean
   draft: AppSettings
-  agentMaxToolRoundsInput: string
-  setAgentMaxToolRoundsInput: (value: string) => void
   commitSettings: (nextDraft: AppSettings) => void
-  commitAgentMaxToolRounds: () => void
 }
 
 export default function AgentSettingsTab({
+  service,
   draft,
-  agentMaxToolRoundsInput,
-  setAgentMaxToolRoundsInput,
   commitSettings,
-  commitAgentMaxToolRounds,
 }: AgentSettingsTabProps) {
+  useLanguage()
+  const apiProxyConfig = readClientDevProxyConfig()
+  const apiProxyAvailable = isApiProxyAvailable(apiProxyConfig)
+  const apiProxyLocked = isApiProxyLocked(apiProxyConfig)
+  const presetConfigOnly = isPresetConfigOnlyEnabled()
+  const presetProfileIds = getPresetProfileIds()
+  const agentProfiles = draft.profiles
+    .filter((profile) => {
+      if (presetConfigOnly && !presetProfileIds.has(profile.id)) return false
+      if (!profile.apiKey.trim()) return false
+      const features = findProviderAdapter(draft, profile.provider)?.features
+      if (profile.baseUrl.trim() || features?.optionalBaseUrl) return true
+      return apiProxyAvailable && features?.apiProxy && (apiProxyLocked || profile.apiProxy)
+    })
+  const getTextProfilesForMode = (mode: AgentApiConfigMode) => agentProfiles.filter((profile) => isAgentTextApiProfile(profile, mode))
+  const getEffectiveTextModel = (profile: ApiProfile, mode: AgentApiConfigMode) =>
+    resolveAgentProfile(draft, profile, 'text', mode).model || DEFAULT_RESPONSES_MODEL
+  const getEffectiveImageModel = (profile: ApiProfile) => {
+    const resolved = resolveAgentProfile(draft, profile, 'image', 'hybrid')
+    return getEffectiveImageGenerationModel(resolved) || resolved.model
+  }
+  const agentTextProfiles = getTextProfilesForMode(draft.agentApiConfigMode)
+  const selectedAgentTextProfile = agentTextProfiles.find((profile) => profile.id === draft.agentTextProfileId)
+    ?? null
+  const selectedAgentImageProfile = agentProfiles.find((profile) => profile.id === draft.agentImageProfileId)
+    ?? null
+  const agentTextProfileOptions = agentTextProfiles.map((profile) => ({
+    label: `${getApiProfileDisplayName(profile)} · ${getApiProviderDisplayLabel(draft, profile.provider)} · ${getEffectiveTextModel(profile, draft.agentApiConfigMode)}`,
+    value: profile.id,
+  }))
+  const agentImageProfileOptions = agentProfiles.map((profile) => ({
+    label: `${getApiProfileDisplayName(profile)} · ${getApiProviderDisplayLabel(draft, profile.provider)} · ${getEffectiveImageModel(profile)}`,
+    value: profile.id,
+  }))
+
+  const updateAgentApiConfigMode = (mode: AgentApiConfigMode) => {
+    const nextTextProfiles = getTextProfilesForMode(mode)
+    const currentTextProfile = nextTextProfiles.find((profile) => profile.id === draft.agentTextProfileId)
+    commitSettings({
+      ...draft,
+      agentApiConfigMode: mode,
+      agentTextProfileId: mode !== 'off'
+        ? currentTextProfile?.id
+          ?? nextTextProfiles.find((profile) => profile.id === draft.activeProfileId)?.id
+          ?? nextTextProfiles[0]?.id
+          ?? null
+        : draft.agentTextProfileId,
+      agentImageProfileId: mode === 'hybrid'
+        ? selectedAgentImageProfile?.id
+          ?? agentProfiles.find((profile) => profile.id === draft.activeProfileId)?.id
+          ?? agentProfiles[0]?.id
+          ?? null
+        : draft.agentImageProfileId,
+    })
+  }
+
   return (
     <div className="space-y-4">
-      <label className="block">
-        <span className="mb-1.5 block text-sm text-gray-600 dark:text-gray-300">最大工具调用轮数</span>
-        <input
-          value={agentMaxToolRoundsInput}
-          onChange={(e) => setAgentMaxToolRoundsInput(e.target.value)}
-          onBlur={commitAgentMaxToolRounds}
-          type="number"
-          min={1}
-          max={50}
-          className="w-full rounded-xl border border-gray-200/70 bg-white/60 px-3 py-2.5 text-sm text-gray-700 outline-none transition focus:border-blue-300 dark:border-white/[0.08] dark:bg-white/[0.03] dark:text-gray-200 dark:focus:border-blue-500/50"
-        />
-        <div data-selectable-text className="mt-1.5 text-xs leading-relaxed text-gray-500 dark:text-gray-500">
-          默认 15。用于限制 Agent 连续调用工具时的最大轮数，防止无限循环。
-        </div>
-      </label>
-      <div className="block">
-        <div className="mb-1 flex items-center justify-between gap-3">
-          <span className="block text-sm text-gray-600 dark:text-gray-300">网络搜索</span>
-          <button
-            type="button"
-            onClick={() => {
-              const agentMaxToolRounds = agentMaxToolRoundsInput.trim() === ''
-                ? DEFAULT_AGENT_MAX_TOOL_ROUNDS
-                : normalizeAgentMaxToolRounds(agentMaxToolRoundsInput, draft.agentMaxToolRounds)
-              setAgentMaxToolRoundsInput(String(agentMaxToolRounds))
-              commitSettings({ ...draft, agentMaxToolRounds, agentWebSearch: !draft.agentWebSearch })
-            }}
-            className={`relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors ${draft.agentWebSearch ? 'bg-blue-500' : 'bg-gray-300 dark:bg-gray-600'}`}
-            role="switch"
-            aria-checked={draft.agentWebSearch}
-            aria-label="网络搜索"
-          >
-            <span className={`inline-block h-3 w-3 transform rounded-full bg-white shadow transition-transform ${draft.agentWebSearch ? 'translate-x-[14px]' : 'translate-x-[2px]'}`} />
-          </button>
-        </div>
-        <div data-selectable-text className="text-xs text-gray-500 dark:text-gray-500">
-          启用 Responses API 的 <code className="rounded bg-gray-100 px-1 py-0.5 font-mono text-[10px] dark:bg-white/[0.06]">web_search</code> 工具。模型每次调用此工具会产生少量固定价格的额外计费。
-        </div>
-      </div>
-      <div className="block">
-        <div className="mb-1 flex items-center justify-between">
-          <span className="block text-sm text-gray-600 dark:text-gray-300">公式输出提示</span>
-          <button
-            type="button"
-            onClick={() => commitSettings({ ...draft, agentMathFormattingPrompt: !draft.agentMathFormattingPrompt })}
-            className={`relative inline-flex h-4 w-7 items-center rounded-full transition-colors ${draft.agentMathFormattingPrompt ? 'bg-blue-500' : 'bg-gray-300 dark:bg-gray-600'}`}
-            role="switch"
-            aria-checked={draft.agentMathFormattingPrompt}
-            aria-label="公式输出提示"
-          >
-            <span className={`inline-block h-3 w-3 transform rounded-full bg-white shadow transition-transform ${draft.agentMathFormattingPrompt ? 'translate-x-[14px]' : 'translate-x-[2px]'}`} />
-          </button>
-        </div>
-        <div data-selectable-text className="text-xs text-gray-500 dark:text-gray-500">
-          开启后，Agent 会被要求使用 <code className="rounded bg-gray-100 px-1 py-0.5 font-mono text-[0.9em] text-gray-700 dark:bg-white/10 dark:text-gray-200">$...$</code> 和 <code className="rounded bg-gray-100 px-1 py-0.5 font-mono text-[0.9em] text-gray-700 dark:bg-white/10 dark:text-gray-200">$$...$$</code> 输出数学公式，确保渲染效果正常。
-        </div>
-      </div>
+      {!service && (
+        <>
+          <SettingRow
+            label={t('agentSettingsTab.useSeparateApiConfigurations')}
+            control={(
+              <div className={SETTING_SELECT_WRAPPER_CLASS}>
+                <Select
+                  fitOptions
+                  value={draft.agentApiConfigMode}
+                  disabled={isPresetAgentFieldLocked('apiConfigMode')}
+                  onChange={(value) => updateAgentApiConfigMode(value as AgentApiConfigMode)}
+                  options={[
+                    { label: t('common.off'), value: 'off' },
+                    { label: t('agentSettingsTab.native'), value: 'native' },
+                    { label: t('agentSettingsTab.hybrid'), value: 'hybrid' },
+                  ]}
+                  className={SETTING_SELECT_SM_CLASS}
+                />
+              </div>
+            )}
+            description={(
+              <div className="space-y-1">
+                {(['apiConfigMode', 'textProfileId', 'imageProfileId'] as const).some(isPresetAgentFieldLocked) && (
+                  <div>{t('agentSettingsTab.someOptionsAreLockedByTheDeployment')}</div>
+                )}
+                <div>{t('agentSettingsTab.ifYourConfigurationDoesnTSupportNative')}</div>
+                <div>
+                  <Trans
+                    i18n={i18n}
+                    i18nKey="agentSettingsTab.nativeModeDescription"
+                    components={{ code: <code className="inline-code text-[10px]" /> }}
+                  />
+                </div>
+                <div>{t('agentSettingsTab.hybridConfigureTheTextAndImageModels')}</div>
+              </div>
+            )}
+          />
+
+          {draft.agentApiConfigMode !== 'off' && (
+            <>
+              <SettingRow
+                label={t('agentSettingsTab.textModelApiConfiguration')}
+                control={(
+                  <div className={SETTING_SELECT_WRAPPER_CLASS}>
+                    {agentTextProfileOptions.length > 0 ? (
+                      <Select
+                        fitOptions
+                        value={selectedAgentTextProfile?.id ?? t('agentSettingsTab.selectAConfiguration')}
+                        disabled={isPresetAgentFieldLocked('textProfileId')}
+                        onChange={(value) => commitSettings({ ...draft, agentTextProfileId: String(value) })}
+                        options={agentTextProfileOptions}
+                        showValueTooltips
+                        className={SETTING_SELECT_SM_CLASS}
+                      />
+                    ) : (
+                      <div className="w-full truncate whitespace-nowrap rounded-xl border border-transparent bg-fill px-3 py-1.5 text-center text-xs text-fg-body transition-all duration-200">
+                        {t('agentSettingsTab.noConfigurationsAvailable')}
+                      </div>
+                    )}
+                  </div>
+                )}
+                description={draft.agentApiConfigMode === 'hybrid'
+                  ? t('agentSettingsTab.forChatAndToolCallsSupportsText')
+                  : t('agentSettingsTab.forChatAndToolCallsRequiresA')}
+              />
+
+              {draft.agentApiConfigMode === 'hybrid' && (
+                <SettingRow
+                  label={t('agentSettingsTab.imageModelApiConfiguration')}
+                  control={(
+                    <div className={SETTING_SELECT_WRAPPER_CLASS}>
+                      {agentImageProfileOptions.length > 0 ? (
+                        <Select
+                          fitOptions
+                          value={selectedAgentImageProfile?.id ?? t('agentSettingsTab.selectAConfiguration')}
+                          disabled={isPresetAgentFieldLocked('imageProfileId')}
+                          onChange={(value) => commitSettings({ ...draft, agentImageProfileId: String(value) })}
+                          options={agentImageProfileOptions}
+                          showValueTooltips
+                          className={SETTING_SELECT_SM_CLASS}
+                        />
+                      ) : (
+                        <div className="w-full truncate whitespace-nowrap rounded-xl border border-transparent bg-fill px-3 py-1.5 text-center text-xs text-fg-body transition-all duration-200">
+                          {t('agentSettingsTab.noConfigurationsAvailable')}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                  description={t('agentSettingsTab.forImageGenerationSupportsAllApiConfiguration')}
+                />
+              )}
+            </>
+          )}
+        </>
+      )}
+
+      <SettingRow
+        label={t('agentSettingsTab.maxToolCallRounds')}
+        control={(
+          <div className="w-20 shrink-0">
+            <BoundedNumberInput
+              label={t('agentSettingsTab.maxToolCallRounds')}
+              value={draft.agentMaxToolRounds}
+              min={1}
+              max={50}
+              emptyValue={DEFAULT_AGENT_MAX_TOOL_ROUNDS}
+              onCommit={(agentMaxToolRounds) => commitSettings({ ...draft, agentMaxToolRounds })}
+              className={SETTING_NUMBER_SM_CLASS}
+            />
+          </div>
+        )}
+        description={t('agentSettingsTab.defaultLimitsConsecutiveToolCallsByThe', { value: DEFAULT_AGENT_MAX_TOOL_ROUNDS })}
+      />
+
+      <SettingRow
+        label={t('agentSettingsTab.webSearch')}
+        control={(
+          <Switch
+            checked={draft.agentWebSearch}
+            onChange={(checked) => commitSettings({ ...draft, agentWebSearch: checked })}
+            label={t('agentSettingsTab.webSearch')}
+          />
+        )}
+        description={t('agentSettingsTab.letsTheAgentSearchTheWebOr')}
+      />
     </div>
   )
 }

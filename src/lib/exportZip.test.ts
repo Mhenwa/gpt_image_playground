@@ -1,8 +1,15 @@
 import { describe, expect, it } from 'vitest'
 
 import type { AppSettings, StoredImage, StoredImageThumbnail, TaskParams, TaskRecord } from '../types'
-import { DEFAULT_SETTINGS } from './apiProfiles'
-import { buildExportZip, getExportImageEstimatedBytes, getExportZipPlan, readExportZip, readExportZipFileAsDataUrl } from './exportZip'
+import { DEFAULT_SETTINGS } from '../store/settingsSchema'
+import { buildExportZip, getExportFileEstimatedBytes, getExportZipPlan, readExportZip, readExportZipFileAsDataUrl } from './exportZip'
+import { getDataUrlDecodedByteSize } from '../providers/imagePipeline'
+
+// 按 dataUrl 解码后的字节数估算，作为只取文件大小估算的对照
+const estimateFromDataUrl = (image: StoredImage, thumbnail?: StoredImageThumbnail) => getExportFileEstimatedBytes(
+  getDataUrlDecodedByteSize(image.dataUrl),
+  thumbnail?.thumbnailDataUrl ? getDataUrlDecodedByteSize(thumbnail.thumbnailDataUrl) : undefined,
+)
 
 describe('exportZip', () => {
   it('omits empty customProviders in backup settings and retains non-empty providers', async () => {
@@ -22,6 +29,28 @@ describe('exportZip', () => {
     const provider = { id: 'custom', name: 'Custom', submit: { path: 'generate' } }
     const filled = await buildExportZip({ ...opts, settings: { ...DEFAULT_SETTINGS, customProviders: [provider] } })
     expect((await readExportZip(filled.bytes)).manifest.settings?.customProviders).toEqual([provider])
+  })
+
+  it('records source URLs of reference images added by link', async () => {
+    const { bytes } = await buildExportZip({
+      options: { exportTasks: true },
+      exportedAt: 1700000001000,
+      settings: DEFAULT_SETTINGS,
+      tasks: [],
+      images: [
+        { id: 'linked', dataUrl: 'data:image/png;base64,AAECAw==', source: 'upload' },
+        { id: 'local', dataUrl: 'data:image/png;base64,BAUGBw==', source: 'upload' },
+      ],
+      imageSourceUrls: { linked: 'https://example.com/a.png' },
+      thumbnailsByImageId: new Map(),
+      favoriteCollections: [],
+      defaultFavoriteCollectionId: null,
+      agentConversations: [],
+    })
+    const manifest = (await readExportZip(bytes)).manifest
+
+    expect(manifest.imageFiles?.linked?.sourceUrl).toBe('https://example.com/a.png')
+    expect(manifest.imageFiles?.local).not.toHaveProperty('sourceUrl')
   })
 
   it('builds and reads backup zip entries without changing manifest shape', async () => {
@@ -126,7 +155,7 @@ describe('exportZip', () => {
     }
     const plan = getExportZipPlan(
       params,
-      images.map((image) => ({ id: image.id, bytes: getExportImageEstimatedBytes(image) })),
+      images.map((image) => ({ id: image.id, bytes: estimateFromDataUrl(image) })),
       { maxBytes: 1_800_000, partBytes: 1_400_000 },
     )
 
@@ -214,6 +243,57 @@ describe('exportZip', () => {
     }, [{ id: 'ignored-image', bytes: 2_000_000 }], { maxBytes: 1_800_000, partBytes: 1_400_000 })
 
     expect(plan).toEqual([{ imageIds: [], tasks: [], agentConversations: [], includeBaseData: true }])
+  })
+
+  it('names and timestamps maskTargetImageId and markupImageId from task metadata', async () => {
+    const task: TaskRecord = {
+      id: 'task-mask',
+      prompt: '提示词',
+      params: {} as TaskParams,
+      inputImageIds: ['img-input'],
+      maskTargetImageId: 'img-mask-target-only',
+      maskImageId: 'img-mask',
+      markupImageId: 'img-markup',
+      outputImages: ['img-output'],
+      status: 'done',
+      error: null,
+      createdAt: 1700000000500,
+      finishedAt: 1700000000800,
+      elapsed: 300,
+    }
+    const images: StoredImage[] = [
+      { id: 'img-input', dataUrl: 'data:image/png;base64,AAECAw==' },
+      { id: 'img-mask-target-only', dataUrl: 'data:image/png;base64,BAUGBw==' },
+      { id: 'img-mask', dataUrl: 'data:image/png;base64,CAkKCw==' },
+      { id: 'img-markup', dataUrl: 'data:image/png;base64,DA0ODw==' },
+      { id: 'img-output', dataUrl: 'data:image/png;base64,EBESEx==' },
+    ]
+    const { manifest } = await buildExportZip({
+      options: { exportConfig: false, exportTasks: true },
+      exportedAt: 1700000099999,
+      settings: DEFAULT_SETTINGS,
+      tasks: [task],
+      images,
+      thumbnailsByImageId: new Map(),
+      favoriteCollections: [],
+      defaultFavoriteCollectionId: null,
+      agentConversations: [],
+    })
+
+    expect(manifest.imageFiles?.['img-mask-target-only']).toMatchObject({
+      path: 'images/task-task-mask-mask-target.png',
+      createdAt: 1700000000500,
+    })
+    expect(manifest.imageFiles?.['img-markup']).toMatchObject({
+      path: 'images/task-task-mask-markup.png',
+      createdAt: 1700000000500,
+    })
+    expect(manifest.imageFiles?.['img-mask']).toMatchObject({
+      path: 'images/task-task-mask-mask.png',
+      createdAt: 1700000000500,
+    })
+    expect(manifest.imageFiles?.['img-input']?.path).toBe('images/task-task-mask-input.png')
+    expect(manifest.imageFiles?.['img-output']?.path).toBe('images/task-task-mask.png')
   })
 
 })

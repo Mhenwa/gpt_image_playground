@@ -1,6 +1,3 @@
-@import url('https://fontsapi.zeoseven.com/442/main/result.css');
-@import url('https://cdn.jsdelivr.net/npm/@lobehub/webfont-harmony-sans-sc@1.0.0/css/index.css');
-
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
@@ -16,13 +13,99 @@
   --primary-foreground: 0 0% 100%;
   --sidebar: 240 5% 96%;
   --sidebar-foreground: 240 10% 10%;
+  /* 底层卡片、输入框、次要按钮用 fill，嵌套的说明块用 fill-subtle，悬停和选中用 fill-hover */
+  --fill-subtle: rgb(0 0 0 / 0.03);
+  --fill: rgb(0 0 0 / 0.04);
+  --fill-hover: rgb(0 0 0 / 0.07);
+  /* 弹窗和弹出菜单的半透明底色 */
+  --surface: rgb(255 255 255 / 0.95);
+  --popover: rgb(255 255 255 / 0.95);
+  /* 不透明的卡片底色，以及浮层外圈的细线 */
+  --card: rgb(255 255 255);
+  --edge: rgb(0 0 0 / 0.05);
+  /* 图片占位和画布等凹陷区域 */
+  --sunken: rgb(244 244 245);
+  --backdrop: rgb(0 0 0 / 0.25);
+  /* 分隔线和描边 */
+  --line: rgb(228 228 231);
+  /* 顶栏与侧栏抽屉的半透明基色（RGB 通道） */
+  --chrome: 255 255 255;
+  /* 输入框聚焦边框色 */
+  --focus-line: rgb(147 197 253);
+  /* 危险操作的悬停与浅底填充 */
+  --danger-hover: rgb(239 68 68 / 0.1);
+  --danger-soft: rgb(239 68 68 / 0.12);
+  --danger-soft-hover: rgb(239 68 68 / 0.18);
+  /* 浮层和弹出菜单阴影 */
+  --shadow-float: 0 8px 30px rgb(0 0 0 / 0.12);
+  /* 灰阶文字色，取 zinc 色板的 RGB 通道 */
+  --fg: 39 39 42;
+  --fg-body: 63 63 70;
+  --fg-secondary: 82 82 91;
+  --fg-muted: 113 113 122;
+  --fg-faint: 161 161 170;
+  --fg-disabled: 212 212 216;
+  /* 状态色浅底，对应 Tailwind 的 50 / 100 色阶 */
+  --tint-red: rgb(254 242 242);
+  --tint-red-strong: rgb(254 226 226);
+  --tint-green: rgb(240 253 244);
+  --tint-green-strong: rgb(220 252 231);
+  --tint-blue: rgb(239 246 255);
+  --tint-blue-strong: rgb(219 234 254);
+  --tint-yellow: rgb(254 252 232);
+  --tint-yellow-strong: rgb(254 249 195);
+  --tint-amber: rgb(255 251 235);
+  --tint-amber-strong: rgb(254 243 199);
+  --tint-purple: rgb(250 245 255);
+  --tint-purple-strong: rgb(243 232 255);
+  /* 状态文字色（RGB 通道），浅色取 600 / 700 色阶 */
+  --tone-red: 220 38 38;
+  --tone-red-strong: 185 28 28;
+  --tone-green: 22 163 74;
+  --tone-green-strong: 21 128 61;
+  --tone-blue: 37 99 235;
+  --tone-blue-strong: 29 78 216;
+  --tone-yellow: 202 138 4;
+  --tone-yellow-strong: 161 98 7;
+  --tone-amber: 217 119 6;
+  --tone-amber-strong: 180 83 9;
+  --tone-purple: 147 51 234;
+  --tone-purple-strong: 126 34 206;
+  /* 字体由 src/lib/fonts.ts 按设置覆盖并按需加载字体文件，这里是脚本运行前的初始值 */
   --font-ui-sans: 'HarmonyOS Sans SC', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif;
-  --font-mono: 'Maple Mono', 'Cascadia Code', 'SF Mono', Menlo, Consolas, monospace;
+  --font-mono: 'Maple Mono NF CN', 'Cascadia Code', 'SF Mono', Menlo, Consolas, monospace;
   --safe-area-top: env(safe-area-inset-top, 0px);
   --safe-area-right: env(safe-area-inset-right, 0px);
   --safe-area-bottom: env(safe-area-inset-bottom, 0px);
   --safe-area-left: env(safe-area-inset-left, 0px);
+  /* 顶栏（Header.tsx）的高度，与 .safe-area-top、.safe-header-inner、下边框及窄屏的第二行一致；用于让页面滚动条从顶栏下方开始 */
+  --header-row2-height: 0px;
+  --header-height: calc(var(--safe-area-top) + 3.5rem + 1px + var(--header-row2-height));
+  /* 细滚动条的宽度，也是 [data-page-scroll] 滚动条的宽度：顶栏、输入栏等 fixed 元素按窗口宽度定位，需让出它才能与页面内容对齐 */
+  --page-scrollbar-width: 0px;
   scrollbar-gutter: stable;
+}
+
+@media (max-width: 640px) {
+  :root {
+    --header-height: calc(max(0.5rem, var(--safe-area-top)) + 3.5rem + 1px + var(--header-row2-height));
+  }
+}
+
+/* 窄屏（Tailwind sm 以下）多出画廊/Agent 切换那一行：边框 2px、内边距 0.5rem、按钮 2rem、下边距 0.5rem。
+   画廊里它随滚动收起，Agent 里整个顶栏可上推隐藏，由 Header.tsx 标记 data-header */
+@media (max-width: 639.98px) {
+  :root {
+    --header-row2-height: calc(3rem + 2px);
+  }
+
+  :root[data-header='compact'] {
+    --header-row2-height: 0px;
+  }
+
+  :root[data-header='hidden'] {
+    --header-height: 0px;
+  }
 }
 
 html {
@@ -46,11 +129,6 @@ select,
   -webkit-touch-callout: default;
 }
 
-* {
-  scrollbar-width: thin;
-  scrollbar-color: #cbd5e1 transparent;
-}
-
 img {
   -webkit-user-drag: none;
   user-select: none;
@@ -69,29 +147,176 @@ body.drag-selecting * {
   user-select: none !important;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: 240 10% 4%;
-    --foreground: 0 0% 98%;
-    --muted: 240 4% 16%;
-    --muted-foreground: 240 5% 65%;
-    --border: 240 4% 22%;
-    --input: 240 4% 22%;
-    --primary: 217 91% 60%;
-    --primary-foreground: 0 0% 100%;
-    --sidebar: 240 5% 12%;
-    --sidebar-foreground: 0 0% 98%;
-  }
-
-  * {
-    scrollbar-color: #3f3f46 transparent;
-  }
+:root.dark {
+  --background: 240 10% 4%;
+  --foreground: 0 0% 98%;
+  --muted: 240 4% 16%;
+  --muted-foreground: 240 5% 65%;
+  --border: 240 4% 22%;
+  --input: 240 4% 22%;
+  --primary: 217 91% 60%;
+  --primary-foreground: 0 0% 100%;
+  --sidebar: 240 5% 12%;
+  --sidebar-foreground: 0 0% 98%;
+  --fill-subtle: rgb(255 255 255 / 0.04);
+  --fill: rgb(255 255 255 / 0.06);
+  --fill-hover: rgb(255 255 255 / 0.1);
+  --surface: rgb(24 24 27 / 0.95);
+  --popover: rgb(39 39 42 / 0.95);
+  --card: rgb(24 24 27);
+  --edge: rgb(255 255 255 / 0.1);
+  --sunken: rgb(0 0 0 / 0.2);
+  --backdrop: rgb(0 0 0 / 0.45);
+  --line: rgb(255 255 255 / 0.08);
+  --chrome: 9 9 11;
+  --focus-line: rgb(59 130 246 / 0.5);
+  --danger-hover: rgb(239 68 68 / 0.16);
+  --danger-soft: rgb(239 68 68 / 0.18);
+  --danger-soft-hover: rgb(239 68 68 / 0.25);
+  --shadow-float: 0 8px 30px rgb(0 0 0 / 0.4);
+  --fg: 244 244 245;
+  --fg-body: 228 228 231;
+  --fg-secondary: 212 212 216;
+  --fg-muted: 161 161 170;
+  --fg-faint: 113 113 122;
+  --fg-disabled: 82 82 91;
+  --tint-red: rgb(239 68 68 / 0.1);
+  --tint-red-strong: rgb(239 68 68 / 0.2);
+  --tint-green: rgb(34 197 94 / 0.1);
+  --tint-green-strong: rgb(34 197 94 / 0.2);
+  --tint-blue: rgb(59 130 246 / 0.1);
+  --tint-blue-strong: rgb(59 130 246 / 0.2);
+  --tint-yellow: rgb(234 179 8 / 0.1);
+  --tint-yellow-strong: rgb(234 179 8 / 0.2);
+  --tint-amber: rgb(245 158 11 / 0.1);
+  --tint-amber-strong: rgb(245 158 11 / 0.2);
+  --tint-purple: rgb(168 85 247 / 0.1);
+  --tint-purple-strong: rgb(168 85 247 / 0.2);
+  --tone-red: 248 113 113;
+  --tone-red-strong: 252 165 165;
+  --tone-green: 74 222 128;
+  --tone-green-strong: 134 239 172;
+  --tone-blue: 96 165 250;
+  --tone-blue-strong: 147 197 253;
+  --tone-yellow: 250 204 21;
+  --tone-yellow-strong: 253 224 71;
+  --tone-amber: 251 191 36;
+  --tone-amber-strong: 252 211 77;
+  --tone-purple: 192 132 252;
+  --tone-purple-strong: 216 180 254;
 }
 
-::-webkit-scrollbar { width: 8px; height: 8px; }
-::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 9999px; }
-::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
-::-webkit-scrollbar-track { background: transparent; }
+@layer components {
+  /* 弹窗居中外框 */
+  .modal-shell {
+    @apply fixed inset-0 flex items-center justify-center p-4;
+  }
+
+  /* 弹窗背景遮罩 */
+  .modal-backdrop {
+    @apply absolute inset-0 bg-backdrop backdrop-blur-md;
+    animation: overlay-in 0.2s ease-out both;
+  }
+
+  /* 弹窗面板：半透明底色、高光描边、外圈细线和阴影 */
+  .modal-panel {
+    @apply rounded-3xl border border-white/50 bg-surface shadow-[0_8px_40px_rgb(0,0,0,0.12)] ring-1 ring-edge backdrop-blur-xl dark:border-white/[0.08] dark:shadow-[0_8px_40px_rgb(0,0,0,0.4)];
+  }
+
+  /* 弹窗关闭按钮 */
+  .modal-close {
+    @apply rounded-full p-1 text-fg-faint transition hover:bg-fill hover:text-fg-secondary;
+  }
+
+  /* 下拉与悬浮弹出面板表面 */
+  .popover-panel {
+    @apply border border-transparent bg-popover shadow-float ring-1 ring-edge backdrop-blur-xl;
+  }
+
+  .btn-primary {
+    @apply bg-blue-500 text-white;
+  }
+
+  .btn-primary:hover:where(:not(:disabled):not([aria-disabled="true"])) {
+    @apply bg-blue-600;
+  }
+
+  .btn-secondary {
+    @apply border border-transparent bg-fill text-fg-secondary transition;
+  }
+
+  .btn-secondary:hover:where(:not(:disabled):not([aria-disabled="true"])) {
+    @apply bg-fill-hover;
+  }
+
+  .btn-danger {
+    @apply bg-red-500 text-white hover:bg-red-600;
+  }
+
+  .btn-danger-soft {
+    @apply border border-transparent bg-danger-soft text-tone-red transition;
+  }
+
+  .btn-danger-soft:hover:where(:not(:disabled):not([aria-disabled="true"])) {
+    @apply bg-danger-soft-hover text-tone-red-strong;
+  }
+
+  /* 在填充底上凸起的白块：分段切换和导航的选中项、图标方块 */
+  .raised {
+    @apply bg-white shadow-sm dark:bg-white/10 dark:shadow-none;
+  }
+
+  /* 填充底表单输入框 */
+  .input-field {
+    @apply rounded-xl border border-transparent bg-fill text-fg-body outline-none transition focus:border-focus-line;
+  }
+
+  /* 列表里就地重命名的输入框 */
+  .input-inline {
+    @apply rounded border border-blue-400/50 bg-white px-1.5 py-0 text-gray-900 shadow-sm outline-none focus:border-blue-500 dark:border-white/20 dark:bg-black/20 dark:text-white dark:focus:border-white/40;
+  }
+
+  /* 参考图左上角蓝色序号角标 */
+  .img-tag-badge {
+    @apply pointer-events-none absolute left-1 top-1 z-10 rounded bg-blue-500/90 px-1.5 py-0.5 text-[8px] font-bold leading-none tracking-wider text-white backdrop-blur-sm;
+  }
+
+  /* 图片上的深色半透明角标与交互按钮 */
+  .scrim-chip {
+    @apply rounded bg-scrim text-white backdrop-blur-sm;
+  }
+
+  .scrim-btn {
+    @apply flex items-center justify-center rounded bg-scrim text-white backdrop-blur-sm transition hover:bg-scrim-strong focus:outline-none focus:ring-1 focus:ring-white/50;
+  }
+
+  /* 行内代码与快捷键胶囊 */
+  .inline-code {
+    @apply rounded bg-fill px-1 py-0.5 font-mono text-fg-body;
+  }
+
+  .kbd-key {
+    @apply rounded-md border border-line bg-fill px-1.5 py-0.5 font-sans text-xs;
+  }
+
+  /* 画廊任务卡与收藏集卡片共用外壳 */
+  .gallery-card {
+    @apply relative cursor-pointer touch-pan-y overflow-hidden rounded-xl border bg-card will-change-transform transition-[box-shadow,border-color,background-color,transform] duration-200 hover:shadow-lg dark:hover:bg-gray-800/80;
+  }
+
+  .gallery-card-idle {
+    @apply border-line hover:border-gray-300 dark:hover:border-white/[0.18];
+  }
+
+  .gallery-card-selected {
+    @apply border-blue-500 shadow-md ring-2 ring-blue-500/50;
+  }
+
+  /* 侧滑多选底图轨道 */
+  .swipe-select-track {
+    @apply pointer-events-none absolute inset-0 flex items-center rounded-xl transition-opacity duration-200;
+  }
+}
 
 /* 隐藏 number input 的增减按?*/
 input[type="number"]::-webkit-inner-spin-button,
@@ -103,9 +328,42 @@ input[type="number"] {
   -moz-appearance: textfield;
 }
 
-@media (prefers-color-scheme: dark) {
-  ::-webkit-scrollbar-thumb { background: #3f3f46; }
-  ::-webkit-scrollbar-thumb:hover { background: #52525b; }
+/* 浏览器原生是经典滚动条时（main.tsx 测量后标记 data-classic-scrollbar）改用细滚动条；悬浮滚动条（手机等）不占宽度，保持原样。
+   Chromium 中不设 scrollbar-width / scrollbar-color：设了之后不认 ::-webkit-scrollbar-*，改画带箭头的系统滚动条 */
+:root[data-classic-scrollbar] ::-webkit-scrollbar { width: var(--page-scrollbar-width); height: var(--page-scrollbar-width); }
+:root[data-classic-scrollbar] ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 9999px; }
+:root[data-classic-scrollbar] ::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
+:root[data-classic-scrollbar] ::-webkit-scrollbar-track { background: transparent; }
+:root[data-classic-scrollbar].dark ::-webkit-scrollbar-thumb { background: #3f3f46; }
+:root[data-classic-scrollbar].dark ::-webkit-scrollbar-thumb:hover { background: #52525b; }
+
+/* 经典滚动条下页面在 App 的 [data-page-scroll] 里滚动（见 src/lib/pageScroll.ts）、窗口本身不滚动：
+   窗口滚动条总占着右侧一整列，顶栏和客户端的标题栏盖不住它。悬浮滚动条下仍滚动窗口，保留手机的地址栏收起和下拉刷新 */
+:root[data-classic-scrollbar] {
+  overflow: hidden;
+  scrollbar-gutter: auto;
+  --page-scrollbar-width: 8px;
+}
+
+:root[data-classic-scrollbar] [data-page-scroll] {
+  height: 100dvh;
+  overflow-y: scroll;
+  scrollbar-gutter: stable;
+}
+
+:root[data-classic-scrollbar] [data-page-scroll]::-webkit-scrollbar-track { margin-top: var(--header-height); }
+
+/* Firefox 不支持 ::-webkit-scrollbar-*，只能用标准属性画细滚动条 */
+@supports not selector(::-webkit-scrollbar) {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: #cbd5e1 transparent;
+  }
+
+  :root.dark,
+  :root.dark * {
+    scrollbar-color: #3f3f46 transparent;
+  }
 }
 
 @keyframes pulse-border {
@@ -139,11 +397,9 @@ input[type="number"] {
   animation: agent-web-search-text-sweep 2.5s linear infinite;
 }
 
-@media (prefers-color-scheme: dark) {
-  .agent-web-search-running-text {
-    --agent-web-search-text: #9ca3af;
-    --agent-web-search-highlight: #ffffff;
-  }
+.dark .agent-web-search-running-text {
+  --agent-web-search-text: #9ca3af;
+  --agent-web-search-highlight: #ffffff;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -246,26 +502,24 @@ input[type="number"] {
   border-radius: 0.75rem;
 }
 
-@media (prefers-color-scheme: dark) {
-  .markdown-renderer :where(blockquote) {
-    color: #a1a1aa;
-  }
+.dark .markdown-renderer :where(blockquote) {
+  color: #a1a1aa;
+}
 
-  .markdown-renderer :where(a) {
-    color: #60a5fa;
-  }
+.dark .markdown-renderer :where(a) {
+  color: #60a5fa;
+}
 
-  .markdown-renderer :where(:not(pre) > code) {
-    background: rgba(255, 255, 255, 0.1);
-  }
+.dark .markdown-renderer :where(:not(pre) > code) {
+  background: rgba(255, 255, 255, 0.1);
+}
 
-  .markdown-renderer :where(th, td) {
-    border-color: rgba(255, 255, 255, 0.12);
-  }
+.dark .markdown-renderer :where(th, td) {
+  border-color: rgba(255, 255, 255, 0.12);
+}
 
-  .markdown-renderer :where(th) {
-    background: rgba(255, 255, 255, 0.06);
-  }
+.dark .markdown-renderer :where(th) {
+  background: rgba(255, 255, 255, 0.06);
 }
 
 .mask-edge-r {
@@ -325,7 +579,7 @@ input[type="number"] {
   to   { opacity: 1; transform: scale(1); }
 }
 .animate-zoom-in {
-  animation: zoom-in 0.25s cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: zoom-in 0.25s cubic-bezier(0.16, 1, 0.3, 1) backwards;
 }
 
 /* 确认对话框：从下方弹入 */
@@ -335,6 +589,15 @@ input[type="number"] {
 }
 .animate-confirm-in {
   animation: confirm-in 0.2s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+/* 进度条：总量未知时来回滑动 */
+@keyframes progress-indeterminate {
+  from { transform: translateX(-100%); }
+  to   { transform: translateX(250%); }
+}
+.animate-progress-indeterminate {
+  animation: progress-indeterminate 1.2s ease-in-out infinite;
 }
 
 /* 移动端折叠区域收起/展开 */
@@ -349,6 +612,8 @@ input[type="number"] {
   opacity: 0;
 }
 .collapse-section > .collapse-inner {
+  /* grid 子项默认不小于内容宽度，不换行的长文本（如参数摘要）会撑出容器 */
+  min-width: 0;
   overflow: visible;
 }
 .collapse-section.collapsed > .collapse-inner {
@@ -498,39 +763,36 @@ input[type="number"] {
   box-shadow: inset 0 0 0 1px rgba(37, 99, 235, 0.25);
 }
 
-@media (prefers-color-scheme: dark) {
-  .mention-tag {
-    background: rgba(59, 130, 246, 0.12);
-    color: #93c5fd;
-    border-color: rgba(59, 130, 246, 0.2);
-  }
+.dark .mention-tag {
+  background: rgba(59, 130, 246, 0.12);
+  color: #93c5fd;
+  border-color: rgba(59, 130, 246, 0.2);
+}
 
-  .mention-tag::selection,
-  .mention-tag *::selection {
-    background: transparent !important;
-    color: inherit !important;
-  }
+.dark [contenteditable]::selection,
+.dark [contenteditable] *::selection {
+  background: rgba(59, 130, 246, 0.3);
+  color: inherit;
+}
 
-  [contenteditable]::selection,
-  [contenteditable] *::selection {
-    background: rgba(59, 130, 246, 0.3);
-    color: inherit;
-  }
+.dark .mention-tag:hover {
+  background: rgba(59, 130, 246, 0.2);
+}
 
-  .mention-tag:hover {
-    background: rgba(59, 130, 246, 0.2);
-  }
-
-  .mention-tag.selected {
-    background: #3b82f6;
-    color: #ffffff;
-    border-color: #60a5fa;
-    box-shadow: inset 0 0 0 1px rgba(59, 130, 246, 0.35);
-  }
+.dark .mention-tag.selected {
+  background: #3b82f6;
+  color: #ffffff;
+  border-color: #60a5fa;
+  box-shadow: inset 0 0 0 1px rgba(59, 130, 246, 0.35);
 }
 
 /* 修复 iOS/Webkit 上带圆角的滚动容器内容/滚动条溢出的 bug */
 .ios-rounded-scroll-fix {
   isolation: isolate;
   -webkit-mask-image: -webkit-radial-gradient(white, black);
+}
+
+/* 文本框自身承载原生滚动条，沿边框圆角裁切。 */
+textarea.ios-rounded-scroll-fix {
+  clip-path: border-box;
 }

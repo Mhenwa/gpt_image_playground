@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { DEFAULT_SETTINGS, getGalleryApiProfile, getAgentTextApiProfile } from './apiProfiles'
+import { DEFAULT_SETTINGS, getGalleryApiProfile, getAgentTextApiProfile } from '../providers'
 import { DEFAULT_PARAMS } from '../types'
-import { callImageApi } from './api'
+import { callImageApi } from '../providers'
 import {
   buildNewApiEmbedSettings,
   createNewApiEmbedStorage,

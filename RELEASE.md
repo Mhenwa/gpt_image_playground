@@ -1,18 +1,37 @@
-## v0.7.14-mhenwa.20261201.1（2026-12-01）
-
-### 变更
-- 中转站内嵌生图站默认使用非流式传输，并请求 Base64 格式的图片；仍可在设置中手动切换。
-
-## v0.7.14-mhenwa.20261129.1（2026-11-29）
+## v0.10.9-mhenwa.20261229.1（2026-12-29）
 
 ### 新增
-- 从 Mhenwa 中转站内嵌入口打开时，自动接收当前账户的专用生图服务配置，配置成功后即可使用画廊生图。
-- 内嵌页面通过受来源和随机会话标识校验的消息配置 API，密钥仅在当前页面内存中使用；不同中转站账户的图片和历史独立保存，原有独立站配置与记录保持不变。
 
-## v0.7.14（2026-09-23）
-
-### 新增
-- 部署时可在预置配置中设置 Agent 的独立 API 模式及文本、图像配置，并沿用预置参数的更新与锁定规则（Issue #147）。
+- 合并上游 v0.10.9，引入多服务商、多模型选择、批量提示词、SVG 输出和中英文界面。
+- 独立站支持在设置中选择云同步内容和目标，内嵌账户继续使用各自的本地历史。
 
 ### 变更
-- 仅使用内置供应商时，预置配置可省略 `customProviders`；配置分享链接和备份也不再输出空的自定义供应商列表，原有空数组格式仍可使用。
+
+- 保留 Mhenwa 和 ChatGPT2API 两个服务预置，以及画廊、Agent 对话和 Agent 生图各自的模型选择。
+- 保留 New API 自动配置、简洁的首次设置、分用途密钥、侧栏与流式及非流式图片预览。
+- 旧版图片在浏览器中逐条迁移，转换后经读回校验，无法无损转换时保留原格式。
+
+### 修复
+
+- 导入配置时若实际请求目标改变，会清除未明确提供的旧密钥，避免将其他服务的凭据发给新地址。
+- 重试历史任务时按用途选取密钥，新建对话时保留尚未发送的草稿。
+
+---
+
+## v0.10.9-mhenwa.20261229.1 (2026-12-29)
+
+### Added
+
+- Integrated upstream v0.10.9 with multiple providers and models, batch prompts, SVG output, and a bilingual interface.
+- Standalone users can choose what to sync and where. Embedded accounts keep separate local histories.
+
+### Changed
+
+- Retained the Mhenwa and ChatGPT2API presets and separate model choices for the gallery, Agent chat and Agent images.
+- Retained New API sign-in, quick setup, separate credentials, the conversation sidebar and progressive previews for streamed and buffered responses.
+- The browser migrates existing images individually, verifies each conversion and keeps the original format when lossless conversion is unavailable.
+
+### Fixed
+
+- Configuration imports clear existing credentials when the request destination changes unless the import supplies new keys.
+- Retrying an older task uses the key for its original purpose. Starting a new chat preserves unsent drafts.

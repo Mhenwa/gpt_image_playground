@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { DEFAULT_SETTINGS, normalizeSettings } from './apiProfiles'
+import { DEFAULT_SETTINGS, normalizeSettings } from '../providers'
 import { getPromptEnterAction } from './promptKeyboard'
 
 describe('prompt submission shortcuts', () => {

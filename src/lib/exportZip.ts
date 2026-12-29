@@ -1,9 +1,10 @@
 import { strFromU8, strToU8, type AsyncUnzipOptions, unzip, zip } from 'fflate'
 
 import type { AgentConversation, AppSettings, ExportData, FavoriteCollection, StoredImage, StoredImageThumbnail, TaskRecord } from '../types'
+import { t } from '../i18n'
 import { bytesToDataUrl, dataUrlToBytes } from './dataUrl'
 import { getNumberedFileNameBase, sanitizeFileNamePart } from './exportFileName'
-import { getDataUrlDecodedByteSize } from './imageApiShared'
+import { addTaskReferencedImageIds, getTaskImageIdsByRole, TASK_IMAGE_ROLES, type TaskImageRole } from './imageReferences'
 
 type ZipFiles = Record<string, Uint8Array | [Uint8Array, { mtime: Date; level?: 0 }]>
 
@@ -18,17 +19,30 @@ export interface BuildExportZipOptions {
   exportTasks?: boolean
 }
 
+/** 客户端直接从磁盘读出的原图，ext 须与网页版 dataUrlToBytes 推出的扩展名一致 */
+export interface ExportImageFile extends Omit<StoredImage, 'dataUrl'> {
+  ext: string
+  bytes: Uint8Array
+}
+
+/** 客户端直接从磁盘读出的缩略图，ext 规则同上 */
+export interface ExportThumbnailFile extends Omit<StoredImageThumbnail, 'thumbnailDataUrl'> {
+  ext: string
+  bytes: Uint8Array
+}
+
 export interface BuildExportZipParams {
   options: BuildExportZipOptions
   exportedAt: number
   settings: AppSettings
   tasks: TaskRecord[]
-  images: StoredImage[]
-  thumbnailsByImageId: Map<string, StoredImageThumbnail>
+  images: Array<StoredImage | ExportImageFile>
+  thumbnailsByImageId: Map<string, StoredImageThumbnail | ExportThumbnailFile>
   favoriteCollections: FavoriteCollection[]
   defaultFavoriteCollectionId: string | null
   agentConversations: AgentConversation[]
   imageTasks?: TaskRecord[]
+  imageSourceUrls?: Record<string, string>
   includeManifestData?: boolean
   backupPart?: ExportData['backupPart']
 }
@@ -68,7 +82,7 @@ export async function buildExportZip(params: BuildExportZipParams) {
 
   if (params.options.exportTasks) {
     for (const img of params.images) {
-      const { ext, bytes } = dataUrlToBytes(img.dataUrl)
+      const { ext, bytes } = 'bytes' in img ? img : await dataUrlToBytes(img.dataUrl)
       const path = getUniqueImagePath(imageFileNameBases.get(img.id) || `image-${img.id}`, ext, usedImagePaths)
       const pathBase = path.slice('images/'.length, -(ext.length + 1))
       const createdAt = img.createdAt ?? imageCreatedAtFallback.get(img.id) ?? params.exportedAt
@@ -78,12 +92,17 @@ export async function buildExportZip(params: BuildExportZipParams) {
         source: img.source,
         width: img.width,
         height: img.height,
+        ...(params.imageSourceUrls?.[img.id] ? { sourceUrl: params.imageSourceUrls[img.id] } : {}),
       }
       zipFiles[path] = [bytes, { mtime: new Date(createdAt), level: 0 }]
 
       const thumbnail = params.thumbnailsByImageId.get(img.id)
-      if (thumbnail?.thumbnailDataUrl) {
-        const { ext: thumbnailExt, bytes: thumbnailBytes } = dataUrlToBytes(thumbnail.thumbnailDataUrl)
+      const thumbnailDataUrl = thumbnail && !('bytes' in thumbnail) ? thumbnail.thumbnailDataUrl : ''
+      const thumbnailFile = thumbnail && 'bytes' in thumbnail
+        ? thumbnail
+        : thumbnailDataUrl ? await dataUrlToBytes(thumbnailDataUrl) : null
+      if (thumbnail && thumbnailFile) {
+        const { ext: thumbnailExt, bytes: thumbnailBytes } = thumbnailFile
         const thumbnailPath = `thumbnails/${pathBase}.${thumbnailExt}`
         imageFiles[img.id].width = imageFiles[img.id].width ?? thumbnail.width
         imageFiles[img.id].height = imageFiles[img.id].height ?? thumbnail.height
@@ -177,13 +196,13 @@ export function getExportZipPlan(
   }
 
   for (let index = 0; index < plannedTasks.length; index++) {
-    addItem(taskBytes[index], '单条任务或 Agent 对话超过 2 GB，无法生成备份。', (part) => part.tasks.push(plannedTasks[index]))
+    addItem(taskBytes[index], t('dataTransfer.singleRecordExceeds2Gb'), (part) => part.tasks.push(plannedTasks[index]))
   }
   for (let index = 0; index < plannedConversations.length; index++) {
-    addItem(conversationBytes[index], '单条任务或 Agent 对话超过 2 GB，无法生成备份。', (part) => part.agentConversations.push(plannedConversations[index]))
+    addItem(conversationBytes[index], t('dataTransfer.singleRecordExceeds2Gb'), (part) => part.agentConversations.push(plannedConversations[index]))
   }
   for (const image of plannedImages) {
-    addItem(image.bytes, `图片 ${image.id} 过大，无法放入小于 2 GB 的备份分片。`, (part) => part.imageIds.push(image.id))
+    addItem(image.bytes, t('dataTransfer.imageExceeds2GbPart', { imageId: image.id }), (part) => part.imageIds.push(image.id))
   }
   return parts
 }
@@ -266,10 +285,9 @@ function getJsonEstimatedBytes(value: unknown) {
   return strToU8(JSON.stringify(value)).byteLength + ZIP_ENTRY_OVERHEAD_BYTES
 }
 
-export function getExportImageEstimatedBytes(image: StoredImage, thumbnail?: StoredImageThumbnail) {
-  return getDataUrlDecodedByteSize(image.dataUrl)
-    + (thumbnail?.thumbnailDataUrl ? getDataUrlDecodedByteSize(thumbnail.thumbnailDataUrl) : 0)
-    + ZIP_ENTRY_OVERHEAD_BYTES * (thumbnail?.thumbnailDataUrl ? 2 : 1)
+/** 按文件字节数估算，客户端直接用磁盘上的文件大小，无需读出图片 */
+export function getExportFileEstimatedBytes(imageBytes: number, thumbnailBytes?: number) {
+  return imageBytes + (thumbnailBytes ?? 0) + ZIP_ENTRY_OVERHEAD_BYTES * (thumbnailBytes != null ? 2 : 1)
 }
 
 export function readExportZipFileAsDataUrl(files: Record<string, Uint8Array>, path: string): string | null {
@@ -278,18 +296,23 @@ export function readExportZipFileAsDataUrl(files: Record<string, Uint8Array>, pa
   return bytesToDataUrl(bytes, path)
 }
 
+const TASK_IMAGE_ROLE_SUFFIX: Record<TaskImageRole, string> = {
+  output: '',
+  orig: '-orig',
+  partial: '-partial',
+  input: '-input',
+  maskTarget: '-mask-target',
+  mask: '-mask',
+  markup: '-markup',
+}
+
 function getImageCreatedAtFallback(tasks: TaskRecord[]) {
   const imageCreatedAtFallback = new Map<string, number>()
 
   for (const task of tasks) {
-    for (const id of [
-      ...(task.inputImageIds || []),
-      ...(task.maskImageId ? [task.maskImageId] : []),
-      ...(task.outputImages || []),
-      ...(task.transparentOriginalImages || []),
-      ...(task.streamPartialImageIds || []),
-    ]) {
-      if (!id) continue
+    const taskImageIds = new Set<string>()
+    addTaskReferencedImageIds(taskImageIds, task)
+    for (const id of taskImageIds) {
       const prev = imageCreatedAtFallback.get(id)
       if (prev == null || task.createdAt < prev) imageCreatedAtFallback.set(id, task.createdAt)
     }
@@ -301,12 +324,11 @@ function getImageCreatedAtFallback(tasks: TaskRecord[]) {
 function getImageFileNameBases(tasks: TaskRecord[]) {
   const bases = new Map<string, string>()
 
-  for (const task of tasks) addImageFileNameBases(bases, task.outputImages || [], `task-${task.id}`)
-  for (const task of tasks) addImageFileNameBases(bases, task.transparentOriginalImages || [], `task-${task.id}-orig`)
-  for (const task of tasks) addImageFileNameBases(bases, task.streamPartialImageIds || [], `task-${task.id}-partial`)
-  for (const task of tasks) addImageFileNameBases(bases, task.inputImageIds || [], `task-${task.id}-input`)
-  for (const task of tasks) {
-    if (task.maskImageId && !bases.has(task.maskImageId)) bases.set(task.maskImageId, `task-${task.id}-mask`)
+  for (const role of TASK_IMAGE_ROLES) {
+    const suffix = TASK_IMAGE_ROLE_SUFFIX[role]
+    for (const task of tasks) {
+      addImageFileNameBases(bases, getTaskImageIdsByRole(task, role), `task-${task.id}${suffix}`)
+    }
   }
 
   return bases

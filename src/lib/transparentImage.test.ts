@@ -1,56 +1,21 @@
 import { describe, expect, it } from 'vitest'
-import { DEFAULT_PARAMS } from '../types'
 import {
   GREEN_KEY_COLOR,
   MAGENTA_KEY_COLOR,
   buildTransparentPrompt,
   detectKeyColorFromPixels,
-  getTransparentRequestParams,
   removeKeyedBackgroundFromPixels,
 } from './transparentImage'
 
-describe('transparent image prompt and params', () => {
+describe('transparent image prompt', () => {
   it('builds a transparent workflow prompt mentioning both candidate colors', () => {
     const prompt = buildTransparentPrompt('单主体贴纸素材')
 
     expect(prompt).toContain('单主体贴纸素材')
     expect(prompt).toContain('#00FF00')
     expect(prompt).toContain('#FF00FF')
-    expect(prompt).toContain('纯色填充')
-    expect(prompt).toContain('禁止')
-  })
-
-  it('forces unsupported transparent formats to PNG without mutating the original params', () => {
-    const params = {
-      ...DEFAULT_PARAMS,
-      output_format: 'jpeg' as const,
-      output_compression: 80,
-      transparent_output: true,
-    }
-    const next = getTransparentRequestParams(params)
-
-    expect(next).toMatchObject({
-      output_format: 'png',
-      output_compression: null,
-      transparent_output: true,
-    })
-    expect(params.output_format).toBe('jpeg')
-    expect(params.output_compression).toBe(80)
-  })
-
-  it('preserves WebP and its compression for transparent requests', () => {
-    const next = getTransparentRequestParams({
-      ...DEFAULT_PARAMS,
-      output_format: 'webp',
-      output_compression: 25,
-      transparent_output: true,
-    })
-
-    expect(next).toMatchObject({
-      output_format: 'webp',
-      output_compression: 25,
-      transparent_output: true,
-    })
+    expect(prompt).toContain('solid color only')
+    expect(prompt).toContain('Forbidden')
   })
 })
 

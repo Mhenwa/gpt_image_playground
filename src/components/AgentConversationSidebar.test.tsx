@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentConversation } from '../types'
 import { DEFAULT_PARAMS } from '../types'
 import { useStore } from '../store'
-import AgentConversationSidebar from './AgentConversationSidebar'
+import { AgentConversationSidebar } from './agent/AgentConversationSidebar'
 
 describe('Agent conversation sidebar', () => {
   let root: Root
@@ -93,7 +93,7 @@ describe('Agent conversation sidebar', () => {
       prompt: '当前草稿', agentMobileSidebarOpen: true,
       agentInputDrafts: { old: { prompt: '之前草稿', inputImages: [], maskDraft: null, maskEditorImageId: null } },
     }))
-    click('[data-agent-conversation-item="old"] button[title="旧对话"]')
+    click('[data-agent-conversation-item="old"] button.truncate')
     expect(useStore.getState().activeAgentConversationId).toBe('old')
     expect(useStore.getState().prompt).toBe('之前草稿')
     expect(useStore.getState().agentInputDrafts.active.prompt).toBe('当前草稿')
@@ -133,7 +133,7 @@ describe('Agent conversation sidebar', () => {
     act(() => [...container.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent === '删除对话')!.click())
     expect(useStore.getState().agentConversations.some((item) => item.id === 'old')).toBe(true)
     expect(useStore.getState().confirmDialog?.title).toBe('删除对话')
-    expect(useStore.getState().confirmDialog?.checkbox?.label).toBe('同时删除对话中生成的图片（2 张）')
+    expect(useStore.getState().confirmDialog?.checkbox?.label).toBe('同时删除对话中生成的图片（2 张）和关联任务')
     expect(useStore.getState().agentMobileSidebarOpen).toBe(false)
     await act(async () => { await useStore.getState().confirmDialog!.action!(false) })
     expect(useStore.getState().agentConversations.some((item) => item.id === 'old')).toBe(false)
