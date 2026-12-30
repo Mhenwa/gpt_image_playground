@@ -83,7 +83,41 @@ docker run -d --name gpt-image-playground -p 8080:80 gpt-image-playground:mhenwa
 
 `deploy/Dockerfile` 会设置运行时 Vite 占位符，容器启动时再注入代理与预置配置。不要用缺少占位符的普通静态构建直接替换现有 Docker 部署的资源。
 
-生产环境采用 `deploy/Dockerfile.mhenwa`。运行 `npm run build:mhenwa` 即可在临时目录中生成独立的 Docker 构建目录。也可以通过 `npm run build:mhenwa -- <已有的父目录>` 指定输出位置。脚本从 Dockerfile 读取运行时占位符，同步生成网页和预置校验脚本，并校验预置内容。构建镜像时使用命令输出的目录作为上下文，传入 BASE_IMAGE、SOURCE_REVISION、BUILD_DATE 和 APP_VERSION。容器启动时由 Node 校验并嵌入线上预置，网站由 Nginx 提供服务。
+## 分支与上线顺序
+
+所有新功能、修复和上游同步从最新的 Mhenwa `main` 新建分支。先在对应分支开发和验证，确定要上线的版本后再合入并推送 `main`。生产只接受二开仓库 `main` 构建的版本。
+
+先用 `git remote -v` 核对地址。下面假设二开仓库的远端名为 `mhenwa`。如果它在你的克隆中叫 `origin`，请替换命令中的远端名。CookSleep 远端只用于同步上游。
+
+```sh
+git fetch mhenwa
+git switch main
+git merge --ff-only mhenwa/main
+git switch -c feature/example main
+# 在分支上开发并提交，完成以下检查
+npm run build
+npm test
+```
+
+确定发布该分支后，在主线工作树执行以下命令。使用多个 Git 工作树时，在已检出 main 的目录操作。
+
+```sh
+git switch main
+git fetch mhenwa
+git merge --ff-only mhenwa/main
+git merge feature/example
+npm ci
+npm run build
+npm test
+git push mhenwa main:main
+npm run build:mhenwa
+```
+
+生产打包命令检查本地分支、工作树和 GitHub 上的 `Mhenwa/gpt_image_playground:main`，并在构建结束时复查。普通开发分支可运行 `npm run build` 和 `npm test`。发布流程只接受 main 或与 main 指向同一提交的版本标签。
+
+`npm run build:mhenwa` 在临时目录创建 Docker 构建上下文。可通过 `npm run build:mhenwa -- <已有的外部目录>` 指定父目录。使用 `deploy/Dockerfile.mhenwa` 构建镜像，按 `release.json` 传入 SOURCE_REVISION、APP_VERSION 和 BUILD_DATE，使用已核验的 BASE_IMAGE。构建时同时生成网页和容器启动所需的预设校验脚本。
+
+验证候选容器后，在服务器的应用目录使用当前 main 中的 `deploy/activate-main.py`。先执行 `python3 activate-main.py <候选容器名>` 进行只读检查。备份现有 Compose 并将 playground 的镜像改为候选镜像后，执行 `python3 activate-main.py <候选容器名> --activate`。脚本复查远端 main 和实际镜像 ID，只重建 playground。失败时恢复原 Compose 和上一份已核验的主线镜像。
 
 ## 生产运行与回滚
 
@@ -91,7 +125,7 @@ docker run -d --name gpt-image-playground -p 8080:80 gpt-image-playground:mhenwa
 
 生产部署前先核对当前镜像、配置文件校验值和端口，保存原始 Compose 文件、配置与镜像标识。候选镜像使用另一个回环端口，验证入口资源、预置注入、路由限制和内嵌登录后再替换 playground。不要在部署中重启其他容器或覆盖使用者的本地历史。
 
-新版浏览器数据库从 v3 升至 v5，原图和缩略图可用 Blob 存储。已升级的浏览器若需要临时切回旧界面，应使用随本次发布准备的兼容回滚镜像。它能按现有版本打开数据库、解码 Blob，并阻止旧版序列化器覆盖新版持久化设置。兼容回滚期间在新版浏览器中临时修改的设置不会跨页面刷新保存。切回新版后可继续使用原设置。不要通过清空浏览器数据解决版本问题。
+新版浏览器数据库从 v3 升至 v5，原图和缩略图可用 Blob 存储。回退只使用能够读取当前数据库、且有主线发布记录的版本。若需要旧版界面，先在 main 的新分支完成兼容处理，合回主线再发布。请保留浏览器数据。
 
 独立站可在「设置 → 云同步」自行启用同步。New API 内嵌会话不使用独立站的设置存储，配置分享和导出备份均不包含内嵌密钥。
 

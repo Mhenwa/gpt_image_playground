@@ -25,6 +25,8 @@ jobs:
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
+      - name: Verify Mhenwa main revision
+        run: node scripts/check-main.mjs
       - name: Check release version
         id: release
         env:

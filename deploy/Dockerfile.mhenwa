@@ -1,23 +1,26 @@
 # 部署时传入固定基础镜像标签或摘要，并核对实际镜像 ID。
 ARG BASE_IMAGE=mhenwa/gpt-image-playground:20261201-01
 FROM ${BASE_IMAGE}
-ARG SOURCE_REVISION=unknown
+ARG SOURCE_REVISION
 ARG BUILD_DATE=unknown
 ARG APP_VERSION
 ENV SHOW_CONFIG_CHANGE_DIALOG=true DEFAULT_UI_FONT="" DEFAULT_MONO_FONT="" BUILTIN_FONT_SOURCE=""
 
 # 预置校验与上游 Docker 镜像共用脚本。只针对不含 Node 的旧版基础镜像安装。
 RUN command -v node >/dev/null || apk add --no-cache nodejs
+COPY release.json /opt/mhenwa-release.json
+RUN node -e 'const r = require("/opt/mhenwa-release.json"); if (r.repository !== "https://github.com/Mhenwa/gpt_image_playground" || r.ref !== "refs/heads/main" || !/^[a-f0-9]{40}$/.test(r.revision) || r.revision !== process.env.SOURCE_REVISION || r.version !== process.env.APP_VERSION || r.builtAt !== process.env.BUILD_DATE) throw Error("Invalid main release metadata")'
 COPY embedDefaultConfig.mjs /opt/embedDefaultConfig.mjs
 COPY --chmod=755 deploy/migrate-api-env.envsh /docker-entrypoint.d/05-migrate-api-env.envsh
 COPY --chmod=755 deploy/inject-api-url.sh /docker-entrypoint.d/40-inject-api-url.sh
-
 
 # 前端在本机构建，首尔只合并静态文件，避免占用现有应用的编译内存。
 COPY dist/ /usr/share/nginx/html/
 COPY deploy/nginx.conf /etc/nginx/templates/default.conf.template
 
 LABEL cc.mhenwa.playground.patch="${APP_VERSION}"
-LABEL org.opencontainers.image.revision="${SOURCE_REVISION}" \
+LABEL cc.mhenwa.playground.ref="refs/heads/main" \
+      org.opencontainers.image.source="https://github.com/Mhenwa/gpt_image_playground" \
+      org.opencontainers.image.revision="${SOURCE_REVISION}" \
       org.opencontainers.image.created="${BUILD_DATE}" \
       org.opencontainers.image.version="${APP_VERSION}"
