@@ -232,10 +232,12 @@ else params = baseParams
 - `src/lib/db.ts` 是 IndexedDB 封装层，修改 schema 时需升级 `DB_VERSION` 并处理 `onupgradeneeded`。
 - 修改完成后优先运行 `npm run build` 验证编译，再运行 `npm test` 验证测试；依赖有变化时运行 `npm run notices`。
 
-## 网站同步发布
+## 分支与生产发布
 
-- 用户已授权：本项目的功能修改完成后，默认同时发布到 `https://draw.mhenwa.cc`，无需再次询问是否部署；用户明确要求仅本地修改时除外。
-- 当前部署服务器为 `43.108.38.169`，项目目录 `/opt/gpt-image-playground`，Compose 服务 `playground`、容器 `gpt-image-playground`；部署前仍须核验域名及容器状态。
-- 发布前核验实际服务器、容器及当前部署配置，在本机构建并完成测试，保留现有 API 代理与预置设置。
-- 发布时保留可回滚的旧镜像或备份，同步更新 Service Worker 的定制补丁缓存标识。
-- 发布后验证网站可访问及本次功能生效；如果缺少访问凭据或部署失败，明确报告阻塞，不把本地完成当成已上线。
+- 二开仓库为 `Mhenwa/gpt_image_playground`。开始工作前用 `git remote -v` 核对远端，按仓库地址识别 Mhenwa 主线。CookSleep 只用于读取上游更新。
+- 新功能、修复和上游同步都从最新的 Mhenwa `main` 新建独立分支。先同步主线，再在分支开发、提交、构建和测试。禁止在 `main` 上直接开发。
+- 功能完成后保留在分支上。确定本次要上线的版本后，将所选分支合并到 `main`，推送至 Mhenwa 仓库，核对 GitHub 的 `refs/heads/main` 与本地 `HEAD` 完全一致后才可构建生产包。仅本地开发或测试时不发布。
+- 所有生产部署必须来自 Mhenwa `main`。在干净的 `main` 工作树运行 `npm run build:mhenwa`，不得直接部署功能分支、未提交内容、上游 main 或来源不明的镜像。发布标签需指向已核验的 main 提交。
+- 先在回环端口验证候选镜像。切换前使用本次主线版本的 `deploy/activate-main.py` 核对 GitHub 主线、构建记录、镜像标签及 Compose 镜像 ID。校验失败时停止上线。回退只使用有已核验 main 发布记录的镜像，其他修复经分支合回主线后再部署。
+- 当前部署服务器为 `43.108.38.169`，项目目录 `/opt/gpt-image-playground`，Compose 服务 `playground`、容器 `gpt-image-playground`。发布前核验域名和容器状态，保留预设及两条代理，备份配置和上一个主线镜像。
+- 网页版本更新时同步更新 Service Worker 缓存标识。部署后核验 https://draw.mhenwa.cc、容器健康和实际运行的提交，记录 main SHA、镜像 ID、校验结果及回退入口。详细步骤见 `MHENWA.md`。

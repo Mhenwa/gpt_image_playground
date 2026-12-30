@@ -20,6 +20,9 @@ jobs:
     outputs:
       enabled: ${{ steps.check.outputs.enabled }}
     steps:
+      - uses: actions/checkout@v7
+      - name: Verify Mhenwa main revision
+        run: node scripts/check-main.mjs
       - id: check
         env:
           SIGNING_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
