@@ -1,12 +1,13 @@
 {
   "name": "gpt-image-playground",
   "private": true,
-  "version": "0.10.9-mhenwa.20261229.1",
+  "version": "0.10.9-mhenwa.20261230.1",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "mock:api": "node scripts/mock-image-api.mjs",
     "build": "tsc -b && vite build",
+    "build:mhenwa": "node scripts/build-mhenwa.mjs",
     "deploy:cf": "npm run build && wrangler deploy",
     "preview": "vite preview",
     "test": "vitest run",

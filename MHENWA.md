@@ -1,6 +1,6 @@
 # Mhenwa 定制版
 
-本版将 [CookSleep/gpt_image_playground](https://github.com/CookSleep/gpt_image_playground) v0.10.9（002daf8）合入 Mhenwa 定制分支（50456d3），保留原项目与 MIT 许可。当前版本为 0.10.9-mhenwa.20261229.1。
+本版将 [CookSleep/gpt_image_playground](https://github.com/CookSleep/gpt_image_playground) v0.10.9 和后续的客户端发布流程更新（df50ca7）合入 Mhenwa 定制分支，保留原项目与 MIT 许可。当前版本为 0.10.9-mhenwa.20261230.1。
 
 ## 当前定制功能
 
@@ -83,7 +83,7 @@ docker run -d --name gpt-image-playground -p 8080:80 gpt-image-playground:mhenwa
 
 `deploy/Dockerfile` 会设置运行时 Vite 占位符，容器启动时再注入代理与预置配置。不要用缺少占位符的普通静态构建直接替换现有 Docker 部署的资源。
 
-生产环境采用 deploy/Dockerfile.mhenwa。构建前在本地按 deploy/Dockerfile 设置相同的 12 个 Vite 占位符，执行 npm run build，再用项目内 esbuild 将 scripts/embedDefaultConfig.ts 打包成 Node ESM 文件 embedDefaultConfig.mjs。构建上下文只包含 dist、该校验脚本以及 deploy 中的生产 Dockerfile、Nginx 模板、环境变量迁移和注入脚本。使用已核验镜像作为基础，传入 BASE_IMAGE、SOURCE_REVISION、BUILD_DATE 和 APP_VERSION 构建参数。Node 仅在容器启动时读取并校验预置，网站由 Nginx 提供服务。
+生产环境采用 `deploy/Dockerfile.mhenwa`。运行 `npm run build:mhenwa` 即可在临时目录中生成独立的 Docker 构建目录。也可以通过 `npm run build:mhenwa -- <已有的父目录>` 指定输出位置。脚本从 Dockerfile 读取运行时占位符，同步生成网页和预置校验脚本，并校验预置内容。构建镜像时使用命令输出的目录作为上下文，传入 BASE_IMAGE、SOURCE_REVISION、BUILD_DATE 和 APP_VERSION。容器启动时由 Node 校验并嵌入线上预置，网站由 Nginx 提供服务。
 
 ## 生产运行与回滚
 
